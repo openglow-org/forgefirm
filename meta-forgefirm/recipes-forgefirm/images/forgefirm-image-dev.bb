@@ -13,10 +13,13 @@ DESCRIPTION = "OpenGlow/ForgeFIRM development image for Glowforge"
 # emulator fixtures are the canned frames its service-protocol test answers
 # the service with. The standard-library modules forgetest declares beyond
 # the release image's (mmap, ctypes, statistics) come with forgetest.
+# i2c-tools is the bench's view of the I2C buses; the release image has no
+# use for it.
 IMAGE_INSTALL += " \
   forgetest \
   python3-gfutilities-emulator \
   htop \
+  i2c-tools \
 "
 
 # The release recipe trims nano from the shared base list (bench

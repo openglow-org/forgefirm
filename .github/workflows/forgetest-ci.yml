@@ -18,6 +18,11 @@
 #    rotation under logrotate, forgetest's init script; the bench tools'
 #    heater-off and settings restore paths; one fflog in the three pinned
 #    components
+#  - the BSP layer's build checks, on meta-openglow at the commit the kas
+#    lock names: the kernel recipe's fragment landing check, its own text
+#    run on .config files made from the fragments, and the wlconf recipe's
+#    do_compile, which writes the board's wl18xx-conf.bin from the vendored
+#    TI tarball (test_image.py)
 #  - shared UI files: theme.css and the vendored Bootstrap the page
 #    carries are byte-identical to forgectrl's at its pinned revision
 #  - the page's scripts: every script of the acceptance page, assembled

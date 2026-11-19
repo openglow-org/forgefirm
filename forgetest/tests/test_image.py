@@ -28,12 +28,13 @@ from forgetest.suite import image
 # The layer's scripts, when the tests run from a checkout of forgefirm.
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LAYER = os.path.join(REPO, "meta-forgefirm", "recipes-forgefirm")
-# The BSP layer's interfaces file, from the meta-openglow checkout beside
-# forgefirm's (forgetest-ci checks it out there at the commit the kas lock
-# names).
+# The BSP layers, from the meta-openglow checkout beside forgefirm's
+# (forgetest-ci checks it out there at the commit the kas lock names).
+META_OPENGLOW = os.path.join(os.path.dirname(REPO), "meta-openglow")
 BSP_INTERFACES = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
-    "meta-openglow", "meta-openglow-core", "recipes-core", "init-ifupdown", "init-ifupdown", "interfaces")
+    META_OPENGLOW, "meta-openglow-core", "recipes-core", "init-ifupdown", "init-ifupdown", "interfaces")
+BSP_KERNEL = os.path.join(META_OPENGLOW, "meta-glowforge-bsp", "recipes-kernel", "linux")
+BSP_WLCONF = os.path.join(META_OPENGLOW, "meta-glowforge-bsp", "recipes-connectivity", "wlconf")
 
 # A layer script run as the image runs it, in private mount, UTS and
 # network namespaces: /run a fresh tmpfs, the scratch tree's net directory
@@ -1335,6 +1336,13 @@ class RootfsLintTests(unittest.TestCase):
         os.makedirs(self.path("etc/rcS.d"))
         for link in ("S02slotmigrate", "S03mountall.sh", "S04forgefirm-data", "S36bootmisc.sh"):
             os.symlink("../init.d/" + link[3:], self.path("etc/rcS.d/" + link))
+        # what the images carry beside the files the dbus and firmware
+        # rules refuse: the D-Bus library, the i.MX6 Solo's VPU blob and
+        # the board's wl18xx configuration
+        self.put("usr/lib/libdbus-1.so.3", "")
+        self.put("lib/firmware/vpu/vpu_fw_imx6d.bin", "")
+        os.symlink("vpu/vpu_fw_imx6d.bin", self.path("lib/firmware/vpu_fw_imx6d.bin"))
+        self.put("lib/firmware/ti-connectivity/wl18xx-conf.bin", "")
 
     def path(self, rel):
         return os.path.join(self.root, rel)
@@ -1445,6 +1453,168 @@ class RootfsLintTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stderr)
                 os.remove(self.path(rel))
                 shutil.rmtree(self.path("usr/lib/python3.12/site-packages/forgetest"), ignore_errors=True)
+
+    def test_a_dbus_daemon_fails_either_image(self):
+        for rel in ("usr/bin/dbus-daemon", "etc/init.d/dbus-1"):
+            with self.subTest(rel):
+                self.put(rel, "", mode=0o755)
+                for kind in ("release", "dev"):
+                    self.assertFails("dbus", kind)
+                os.remove(self.path(rel))
+
+    def test_firmware_the_board_does_not_load_and_wlconf_fail_either_image(self):
+        # each file, and what to remove to take it away again
+        for rel, added in (("lib/firmware/imx/sdma/sdma-imx7d.bin", "lib/firmware/imx"),
+                           ("lib/firmware/vpu/vpu_fw_imx6q.bin", None),
+                           ("usr/sbin/wlconf/wlconf", "usr/sbin/wlconf")):
+            with self.subTest(rel):
+                self.put(rel, "")
+                for kind in ("release", "dev"):
+                    self.assertFails("firmware", kind)
+                if added:
+                    shutil.rmtree(self.path(added))
+                else:
+                    os.remove(self.path(rel))
+
+    def test_i2c_tools_and_localedef_fail_a_release_image_only(self):
+        for rel in ("usr/sbin/i2cdetect", "usr/bin/localedef"):
+            with self.subTest(rel):
+                self.put(rel, "", mode=0o755)
+                self.assertFails("tools", "release")
+                p = self.lint("dev")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                os.remove(self.path(rel))
+
+
+class KernelFragmentCheckTests(unittest.TestCase):
+    """The kernel recipe's landing check, meta-openglow's
+    do_kernel_configcheck:append:glowforge in the linux-fslc bbappend, its
+    own text run against .config files made from the layer's fragments:
+    every CONFIG_ line of a fragment in SRC_URI, set or not set, must be in
+    the built .config as written, or the kernel build fails naming it."""
+
+    BBAPPEND = os.path.join(BSP_KERNEL, "linux-fslc_%.bbappend")
+    FRAGMENTS = os.path.join(BSP_KERNEL, "linux-fslc")
+    LINE = re.compile(r"^(CONFIG_[A-Za-z0-9_]+=.*|# CONFIG_[A-Za-z0-9_]+ is not set)$")
+
+    class Fatal(Exception):
+        pass
+
+    def fragment(self, name):
+        with open(os.path.join(self.FRAGMENTS, name), encoding="utf-8") as f:
+            return [ln.rstrip("\n") for ln in f if self.LINE.match(ln.rstrip("\n"))]
+
+    def check(self, config, debug=False):
+        """The check's bb.fatal message for a .config of these lines, or
+        None when it passes. SRC_URI is the bbappend's own, plus the debug
+        fragment the debug variant adds."""
+        with open(self.BBAPPEND, encoding="utf-8") as f:
+            text = f.read()
+        body = re.search(r"^python do_kernel_configcheck:append:glowforge\(\) \{\n(.*?)^\}", text, re.M | re.S)
+        self.assertIsNotNone(body, "%s has no do_kernel_configcheck:append:glowforge" % self.BBAPPEND)
+        uris = re.search(r'^SRC_URI:append:glowforge = " \\\n(.*?)"$', text, re.M | re.S).group(1)
+        uris = uris.replace("\\", " ").split() + (["file://glowforge-debug.cfg"] if debug else [])
+        work = tempfile.mkdtemp(prefix="forgetest-kcfg.")
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        os.mkdir(os.path.join(work, "build"))
+        with open(os.path.join(work, "build", ".config"), "w") as f:
+            f.write("\n".join(["#", "# Linux/arm 6.12 Kernel Configuration", "#"] + config) + "\n")
+        for name in ("glowforge.cfg", "glowforge-debug.cfg"):
+            shutil.copy(os.path.join(self.FRAGMENTS, name), work)
+        values = {"B": os.path.join(work, "build"), "WORKDIR": work, "SRC_URI": " ".join(uris)}
+
+        def fatal(msg):
+            raise self.Fatal(msg)
+
+        # bitbake's decodeurl gives a file:// URL's location as its path
+        decode = lambda url: (url.split("://")[0], "", url.split("://", 1)[1].split(";")[0], "", "", {})  # noqa: E731
+        ns = {"os": os, "d": types.SimpleNamespace(getVar=values.get),
+              "bb": types.SimpleNamespace(fatal=fatal, fetch2=types.SimpleNamespace(decodeurl=decode))}
+        exec(compile("def check():\n" + body.group(1), self.BBAPPEND, "exec"), ns)
+        try:
+            ns["check"]()
+        except self.Fatal as e:
+            return str(e)
+        return None
+
+    def test_a_config_that_holds_every_fragment_line_passes(self):
+        release = self.fragment("glowforge.cfg")
+        self.assertIsNone(self.check(release + ["CONFIG_OTHER=y"]))
+        self.assertIsNone(self.check(release + self.fragment("glowforge-debug.cfg"), debug=True))
+
+    def test_a_fragment_line_that_did_not_land_fails_the_build_naming_it(self):
+        release, debug = self.fragment("glowforge.cfg"), self.fragment("glowforge-debug.cfg")
+        set_line = next(ln for ln in release if ln.endswith("=y"))
+        not_set = next(ln for ln in release if ln.startswith("# "))
+        for what, config, is_debug, named in (
+                ("a set line with another value", [set_line[:-1] + "m" if ln == set_line else ln for ln in release],
+                 False, set_line),
+                ("a not-set line missing", [ln for ln in release if ln != not_set], False, not_set),
+                ("a debug fragment line missing", release + debug[1:], True, debug[0])):
+            with self.subTest(what):
+                msg = self.check(config, debug=is_debug)
+                self.assertIsNotNone(msg)
+                self.assertIn(named, msg)
+
+
+@unittest.skipUnless(shutil.which("make") and shutil.which("cc"), "needs make and a C compiler")
+class WlconfRecipeTests(unittest.TestCase):
+    """meta-openglow's wlconf recipe: its do_compile, as the recipe writes
+    it, run on this host from the vendored TI tarball. With the board's
+    values it writes the wl18xx-conf.bin the recipe's sha256 names; a board
+    file that differs in a value fails the build."""
+
+    RECIPE = os.path.join(BSP_WLCONF, "wlconf_8.7.3.bb")
+    BOARD = os.path.join(BSP_WLCONF, "files", "glowforge-wl18xx.conf")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = tempfile.mkdtemp(prefix="forgetest-wlconf.")
+        with tarfile.open(os.path.join(BSP_WLCONF, "files", "18xx-ti-utils-R8.7_SP3.tar.gz")) as t:
+            t.extractall(cls.root, filter="data")
+        cls.s = os.path.join(cls.root, "18xx-ti-utils-R8.7_SP3", "wlconf")
+        with open(cls.RECIPE, encoding="utf-8") as f:
+            cls.text = f.read()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.root, ignore_errors=True)
+
+    def compile(self, board):
+        """The recipe's do_compile with the given board values: (status,
+        stderr, the written file's sha256 or None)."""
+        body = re.search(r"^do_compile\(\) \{\n(.*?)^\}", self.text, re.M | re.S).group(1)
+        sha = re.search(r'^WL18XX_CONF_SHA256 = "([0-9a-f]{64})"$', self.text, re.M).group(1)
+        work = tempfile.mkdtemp(prefix="forgetest-wlwork.")
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        with open(os.path.join(work, "glowforge-wl18xx.conf"), "w") as f:
+            f.write(board)
+        body = body.replace("${WORKDIR}", work).replace("${WL18XX_CONF_SHA256}", sha)
+        self.assertNotIn("${", body, "the test knows no other bitbake variable in do_compile")
+        script = ("set -e\n"
+                  "oe_runmake() { make -s CC=cc CFLAGS=-O2 LDFLAGS= \"$@\" > /dev/null; }\n"
+                  "bbfatal() { echo \"bbfatal: $*\" >&2; exit 1; }\n" + body)
+        p = subprocess.run(["sh", "-c", script], cwd=self.s, capture_output=True, text=True, timeout=120)
+        out = os.path.join(self.s, "wl18xx-conf.bin")
+        if not os.path.exists(out):
+            return p.returncode, p.stderr, None
+        with open(out, "rb") as f:
+            return p.returncode, p.stderr, hashlib.sha256(f.read()).hexdigest()
+
+    def test_the_board_values_give_the_file_the_recipe_names(self):
+        with open(self.BOARD, encoding="utf-8") as f:
+            rc, err, got = self.compile(f.read())
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(got, re.search(r'^WL18XX_CONF_SHA256 = "(.*)"$', self.text, re.M).group(1))
+
+    def test_a_board_value_that_differs_fails_the_build(self):
+        with open(self.BOARD, encoding="utf-8") as f:
+            board = f.read()
+        changed = board.replace("number_of_assembled_ant5 = 0x00", "number_of_assembled_ant5 = 0x01")
+        self.assertNotEqual(changed, board)
+        rc, err, _ = self.compile(changed)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("bbfatal", err)
 
 
 def image_recipe_value(recipe, name):

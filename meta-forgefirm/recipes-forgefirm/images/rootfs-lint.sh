@@ -52,6 +52,16 @@
 #   dev-only   on a release image, nothing of the dev image's: no dev
 #              marker (/etc/forgefirm-dev), no forgetest init script and
 #              no forgetest package in a Python library.
+#   dbus       no D-Bus daemon: no dbus-daemon in a bin directory and no
+#              /etc/init.d/dbus-1. Nothing on the image talks D-Bus (the
+#              library stays, for wpa_supplicant).
+#   firmware   no firmware the board does not load, and no TI wlconf: no
+#              SDMA RAM firmware (/lib/firmware/imx/sdma/), no i.MX6 Quad
+#              VPU blob (vpu_fw_imx6q.bin in /lib/firmware or a folder of
+#              it), and no /usr/sbin/wlconf (the board's wl18xx-conf.bin
+#              is written at build time).
+#   tools      on a release image, no I2C tool (i2c* in a bin directory)
+#              and no localedef.
 
 root=${1:?rootfs}
 kind=${2:?release or dev}
@@ -257,6 +267,36 @@ if [ "$kind" = release ]; then
     done
     for p in "$root"/usr/lib/python3*/site-packages/forgetest; do
         [ -e "$p" ] && fail dev-only "${p#"$root"} is on a release image"
+    done
+fi
+
+# ------------------------------------------------------------------ dbus
+for d in bin sbin usr/bin usr/sbin; do
+    if [ -e "$root/$d/dbus-daemon" ] || [ -L "$root/$d/dbus-daemon" ]; then
+        fail dbus "/$d/dbus-daemon is on the image"
+    fi
+done
+[ -e "$root/etc/init.d/dbus-1" ] && fail dbus "/etc/init.d/dbus-1 is on the image"
+
+# -------------------------------------------------------------- firmware
+[ -e "$root/lib/firmware/imx/sdma" ] && fail firmware "/lib/firmware/imx/sdma is on the image"
+for f in "$root"/lib/firmware/vpu_fw_imx6q.bin "$root"/lib/firmware/*/vpu_fw_imx6q.bin; do
+    if [ -e "$f" ] || [ -L "$f" ]; then
+        fail firmware "${f#"$root"} is on the image"
+    fi
+done
+if [ -e "$root/usr/sbin/wlconf" ] || [ -L "$root/usr/sbin/wlconf" ]; then
+    fail firmware "/usr/sbin/wlconf is on the image"
+fi
+
+# ----------------------------------------------------------------- tools
+if [ "$kind" = release ]; then
+    for d in bin sbin usr/bin usr/sbin; do
+        for p in "$root/$d"/i2c* "$root/$d/localedef"; do
+            if [ -e "$p" ] || [ -L "$p" ]; then
+                fail tools "/$d/${p##*/} is on a release image"
+            fi
+        done
     done
 fi
 

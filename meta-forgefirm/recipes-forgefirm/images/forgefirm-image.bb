@@ -126,9 +126,9 @@ IMAGE_FEATURES += "empty-root-password"
 # and without these packages it falls back to the NEON path).
 IMAGE_INSTALL:append = " libegl-mesa libgles2-mesa libgbm mesa-megadriver"
 
-# NXP's firmware EULA covers the i.MX VPU/EPDC blobs the BSP installs, so the
-# image ships the license text with them (/usr/share/licenses/firmware-imx).
-# The SDMA firmware brings its own -license package through linux-firmware.
+# NXP's firmware EULA covers the i.MX VPU blob the BSP installs (the
+# i.MX6 Solo's, vpu_fw_imx6d.bin), so the image ships the license text with
+# it (/usr/share/licenses/firmware-imx). The BSP installs no SDMA firmware.
 IMAGE_INSTALL:append = " firmware-imx-lic"
 
 # The rootfs must fit a 200 MiB factory eMMC slot (409600 blocks).

@@ -2,9 +2,9 @@
 # Written by Scott Wiederhold
 # SPDX-License-Identifier: MIT
 
-# NXP distributes the i.MX VPU/EPDC firmware blobs under its firmware EULA
-# (accepted with ACCEPT_FSL_EULA), so an image carrying those blobs has to
-# carry the license text with them.
+# NXP distributes the i.MX6 Solo's VPU blob (vpu_fw_imx6d.bin), the one
+# NXP firmware the image carries, under its firmware EULA (accepted with
+# ACCEPT_FSL_EULA), so the image has to carry the license text with it.
 #
 # LICENSE_CREATE_PACKAGE builds the license package, but license.bbclass adds
 # it to PACKAGES during do_package - too late for an image to depend on the
