@@ -23,7 +23,15 @@ operator's own $ME or a manual $H energizes it:
   5. only $ME and a manual $H write the energize, each exactly once; after
      $ME the position is still unknown, and after the $H it is homed. A
      move's own writes, the run currents at its start and the hold currents
-     once it has played out, are no energize, and a jog makes them
+     once it has played out, are no energize, and a jog makes them. The
+     release is saved when its marker exists: one whose marker cannot be
+     made still releases, the sender is told it is not saved, and a
+     restart energizes X and Y; one whose marker is made over a failing
+     write is not reported to the sender but logged, and a restart keeps
+     it; so does one whose marker path exists but cannot be opened (a
+     directory), and the $ME that cannot remove that marker energizes,
+     logs it and tells the sender a restart releases X and Y again; an $ME
+     whose marker is already gone reports nothing
   6. the port's panel operations (release, energize, home) do the same with
      a sender connected, and the sender's response count stays exact; home
      is refused unless homing_mode = manual
@@ -202,6 +210,27 @@ class Session:
     def quiet(self):
         time.sleep(0.45)
 
+    def settle(self, steady=0.2, timeout=5.0):
+        """Wait until the stream dump's size has held for `steady` seconds
+        (what the controller still ships has landed), `timeout` at most.
+        True once it has held, False at the timeout (a move still running:
+        the caller judges it)."""
+        def size():
+            try:
+                return os.path.getsize(self.dump)
+            except OSError:
+                return 0
+        end = time.monotonic() + timeout
+        last, since = size(), time.monotonic()
+        while time.monotonic() < end:
+            time.sleep(0.02)
+            now = size()
+            if now != last:
+                last, since = now, time.monotonic()
+            elif time.monotonic() - since >= steady:
+                return True
+        return False
+
     def close(self):
         self.port.close()
         self.sender.close()
@@ -244,6 +273,21 @@ def refused(s, line):
     return None
 
 
+def held_at_edge(s, line, axis, edge, what):
+    """A jog past the bed after a home is held at the envelope's edge: it
+    answers ok and the head stands at `edge` on that axis. A head already
+    at the edge first steps 1 mm in, so the held jog moves (a jog to where
+    the head stands shows no motion to wait for)."""
+    if abs(s.port.state()["mpos"][axis] - edge) < 0.5:
+        s.sender.send("$J=G91 %s%d F600" % ("XYZ"[axis], 1 if "-" in line else -1))
+        s.sender.wait_state("Idle")
+    r = s.sender.send(line)
+    s.sender.wait_state("Idle")
+    at = s.port.state()["mpos"][axis]
+    if r != "ok" or abs(at - edge) > 0.01:
+        fail("[%s] %s got %r and the head stands at %.3f, not at the edge %.3f" % (what, line, r, at, edge))
+
+
 def test_manual_home(s):
     s.sender.send("G91")
     s.sender.send("G0 X20 Y10")                 # away from wherever X0 Y0 was
@@ -276,9 +320,7 @@ def test_manual_home(s):
         fail("[manual-home] not idle after the home: %r" % st)
     if not s.sender.saw(NOTICE):
         fail("[manual-home] the sender was not told the home was set by hand")
-    r = refused(s, "$J=G91 X-5 F600")           # off the bed: the soft limit is on now
-    if r != "error:15":
-        fail("[manual-home] a jog past X0 after the home got %r, not error:15" % r)
+    held_at_edge(s, "$J=G91 X-5 F600", 0, 0.0, "manual-home")    # off the bed: the soft limit is on now
     print("PASS [manual-home]: $H shipped nothing, declared X0 Y0, homed X and Y with soft "
           "limits on, kept Z, and told the sender")
 
@@ -378,16 +420,107 @@ def test_energize(s):
         fail("[energize] the jog's currents were not the run currents and then the hold "
              "currents: %r" % s.raw_attr_writes())
 
-    s.sender.send("$MD")
-    if s.sender.send("$H") != "ok":
-        fail("[energize] a manual $H while released was refused")
+    # The release is saved when its marker exists: the next controller's
+    # start and forgectrl test only that. A marker that cannot be made (a
+    # regular file where its folder goes, which stops root too) still
+    # releases, the sender is told it is not saved, and a restart then
+    # energizes X and Y; the first release, saved, said nothing of the kind.
+    marker = os.path.join(s.workdir, "motors.released")
+    if s.sender.saw("not saved"):
+        fail("[energize] a release whose marker was written was reported not saved")
+    plain = os.path.join(s.workdir, "plain")
+    open(plain, "w").close()
+    os.symlink(os.path.join(plain, "motors.released"), marker)
+    try:
+        s.sender.send("$MD")
+        s.quiet()
+        if not s.port.state()["released"] or not s.sender.saw("not saved") or os.path.exists(marker):
+            fail("[energize] a release whose marker could not be made was not reported, or left a "
+                 "marker: %r" % s.sender.other[-4:])
+        before = len(s.attr_writes())
+        s.respawn(hard=True)
+    finally:
+        os.unlink(marker)
+        os.unlink(plain)
     st = s.port.state()
-    if s.attr_writes() != [("0", "0"), ("33", "5"), ("0", "0"), ("33", "5")]:
-        fail("[energize] the manual $H did not energize exactly once: %r" % s.attr_writes())
+    if st["released"] or s.attr_writes()[before:] != [("33", "5")]:
+        fail("[energize] a controller restarted after an unsaved release did not come up "
+             "energized: %r %r" % (st, s.attr_writes()[before:]))
+    # A marker that is made but whose write fails at its flush (a full
+    # state directory; /dev/full stands in) is saved: nothing is reported
+    # to the sender, the log warns, a restart keeps the release, and a
+    # manual $H then energizes once.
+    said = s.sender.saw("not saved")
+    os.symlink("/dev/full", marker)
+    try:
+        s.sender.send("$MD")
+        s.quiet()
+        if not s.port.state()["released"] or s.sender.saw("not saved") != said:
+            fail("[energize] a release whose marker exists was reported not saved, or did not "
+                 "release: %r" % s.sender.other[-4:])
+        if "was made, but its write failed" not in s.watch.text():
+            fail("[energize] a marker made over a failing write was not logged as such")
+        s.respawn(hard=True)
+        st = s.port.state()
+        if not st["released"] or st["state"] != "Alarm":
+            fail("[energize] a controller restarted over a made marker did not keep the release: %r" % st)
+        before = len(s.attr_writes())
+        if s.sender.send("$H") != "ok":
+            fail("[energize] a manual $H while released was refused")
+    finally:
+        if os.path.lexists(marker):
+            os.unlink(marker)
+    st = s.port.state()
+    if s.attr_writes()[before:] != [("33", "5")]:
+        fail("[energize] the manual $H did not energize exactly once: %r" % s.attr_writes()[before:])
     if st["released"] or st["state"] != "Idle" or st["homed"] & 3 != 3:
         fail("[energize] not energized, idle and homed after the manual $H: %r" % st)
+    # A marker path that exists but cannot be opened for a write (a
+    # directory) is saved all the same: nothing is reported and a restart
+    # keeps the release. The $ME that cannot remove it energizes, and the
+    # sender is told a restart releases X and Y again.
+    said = s.sender.saw("not saved")
+    os.mkdir(marker)
+    try:
+        s.sender.send("$MD")
+        s.quiet()
+        if not s.port.state()["released"] or s.sender.saw("not saved") != said:
+            fail("[energize] a release over a marker path that cannot be opened was reported not "
+                 "saved, or did not release: %r" % s.sender.other[-4:])
+        s.respawn(hard=True)
+        st = s.port.state()
+        if not st["released"] or st["state"] != "Alarm":
+            fail("[energize] a controller restarted over a marker that exists did not keep the "
+                 "release: %r" % st)
+        if s.sender.send("$ME") != "ok" or s.port.state()["released"]:
+            fail("[energize] $ME over a marker it cannot remove did not energize")
+        if not s.sender.saw("the release marker could not be removed"):
+            fail("[energize] an energize that could not remove the marker did not say so: %r"
+                 % s.sender.other[-4:])
+        end = time.monotonic() + 2.0
+        while "could not be removed" not in s.watch.text() and time.monotonic() < end:
+            time.sleep(0.02)
+        if "could not be removed" not in s.watch.text():
+            fail("[energize] an energize that could not remove the marker did not log it")
+    finally:
+        os.rmdir(marker)
+    # A marker already gone when the energize comes (another process
+    # removed it) is no failure: nothing is reported, nor logged.
+    said, logged = s.sender.saw("could not be removed"), s.watch.text().count("could not be removed")
+    if s.sender.send("$MD") != "ok" or not os.path.exists(marker):
+        fail("[energize] a release over a clear marker path did not save its marker")
+    os.unlink(marker)
+    if s.sender.send("$ME") != "ok" or s.port.state()["released"]:
+        fail("[energize] $ME over a marker already gone did not energize")
+    if (s.sender.saw("could not be removed") != said or
+            s.watch.text().count("could not be removed") != logged):
+        fail("[energize] an energize whose marker was already gone was reported as not removing it")
     print("PASS [energize]: $ME energized once and left X and Y unreferenced; a jog ran at the run "
-          "currents and dropped to the hold currents; a manual $H energized once and homed")
+          "currents and dropped to the hold currents; a marker that could not be made was reported "
+          "not saved and a restart energized X and Y; one made over a failing write was saved, "
+          "logged, kept by a restart, and a manual $H energized once and homed; one that exists "
+          "but cannot be opened was saved and kept by a restart, and an $ME that could not remove "
+          "it said so and logged it; an $ME whose marker was already gone said nothing")
 
 
 def test_port_panel_ops(s):
@@ -485,10 +618,8 @@ def test_stop_block_offsets(s):
     if s.sender.send("$J=G91 X-5 Y-5 F3000") != "ok":
         fail("[offsets] the jog back to the origin was refused")
     s.sender.wait_state("Idle")
-    for line in ("$J=G91 X-1 F600", "$J=G91 Y-1 F600"):
-        r = refused(s, line)
-        if r != "error:15":
-            fail("[offsets] %s, behind the origin, got %r, not error:15" % (line, r))
+    held_at_edge(s, "$J=G91 X-3 F600", 0, 0.0, "offsets")       # behind the origin
+    held_at_edge(s, "$J=G91 Y-3 F600", 1, 0.0, "offsets")
     # The panel's Set home here: the port answers once the head has stopped,
     # and the sender's count stays exact.
     s.set_mode("manual", "manual_home_x = 12.5\nmanual_home_y = 8\n")
@@ -531,6 +662,18 @@ def test_origin_jog_cancel(s):
         fail("[origin-cancel] the jog cancel did not stop the move short of the origin: %r" % st)
     if not s.sender.saw("Manual home: the move to the origin stopped at"):
         fail("[origin-cancel] the sender was not told where the move stopped")
+    # The head stands behind the envelope's Y minimum: a jog that names X
+    # alone moves no Y (the core refuses it, error:15, with no motion).
+    if not s.settle():                          # the canceled move's last bytes land first
+        fail("[origin-cancel] the stream dump was still growing 5 s after the canceled move")
+    before = s.port.state()["mpos"]
+    ticks = s.motion_ticks()
+    r = refused(s, "$J=G91 X1 F600")
+    s.settle()
+    after = s.port.state()["mpos"]
+    if r != "error:15" or after[:2] != before[:2] or s.motion_ticks() != ticks:
+        fail("[origin-cancel] an X jog with the head behind the Y minimum got %r and moved it from "
+             "%r to %r (%d ticks shipped)" % (r, before[:2], after[:2], s.motion_ticks() - ticks))
     print("PASS [origin-cancel]: a jog cancel 0.4 s into the move to the origin stopped it at Y%.1f; "
           "$H answered ok and said where it stopped" % st["mpos"][1])
 
@@ -561,12 +704,8 @@ def test_offsets_belong_to_their_provider(s):
     if s.sender.send("$J=G91 X-2 F3000") != "ok":
         fail("[own-offsets] the jog back to the camera home was refused")
     s.sender.wait_state("Idle")
-    r = refused(s, "$J=G91 X-1 F600")
-    if r != "error:15":
-        fail("[own-offsets] a jog behind the camera home got %r, not error:15" % r)
-    r = refused(s, "$J=G91 Y-4 F600")
-    if r != "error:15":
-        fail("[own-offsets] a jog to Y-0.75, off the bed, got %r, not error:15" % r)
+    held_at_edge(s, "$J=G91 X-3 F600", 0, -4.5, "own-offsets")  # behind the camera home
+    held_at_edge(s, "$J=G91 Y-4 F600", 1, 0.0, "own-offsets")   # to Y-0.75, off the bed
     s.set_mode("manual")
     print("PASS [own-offsets]: with both pairs set, a manual home declared (-7, -9) and a camera home "
           "(-4.5, 3.25); the envelope reached back to the camera home on X and stopped at the origin on Y")

@@ -49,9 +49,20 @@ off), on after a home, when the envelope is the bed. A scripted home
 them:
 
  10. after the home a program move past X or Y max raises ALARM:2
-     before any motion, a jog past it is refused with error 15, and a
-     move inside the bed runs; a stream fault or a controller start
-     drops them again with the reference
+     before any motion, a jog past the X edge stops at the edge (at its
+     maximum and at its minimum) while a lens jog past its range is
+     refused with error 15; after a soft reset at the edge (the position
+     re-read from the steps, a fraction of a step past it) a Y jog is
+     taken and moves Y alone, and an outward X jog is taken and ships no
+     X step; one whole step past the edge's step (the port's open
+     envelope, X+0.005), a Y jog is refused with error 15 and moves no X
+     or Y step; a head the port's open envelope left outside the bed (X 70,
+     the edge at 50) is not moved by a Y jog or pulled back by an outward
+     X jog (each error 15, no motion); a move inside the bed runs, two $J
+     lines back to back are both taken, and a $J line sent while a
+     program move runs is refused with error 8 and runs nothing behind it
+     (that a stream fault drops them again with the reference is
+     laser_stream_test's rule 28)
 
 Two settings a sender writes could move the machine with no reference.
 The core's homing cycle drives an axis toward a switch this machine does
@@ -167,7 +178,9 @@ class Session:
         fail("cannot connect to the controller (exit=%s)\n%s"
              % (self.proc.poll(), self.watch.text()))
 
-    def read(self, timeout=0.8):
+    def read(self, timeout=0.8, until=None):
+        """What arrives in `timeout`, or up to the first match of the
+        regex `until`."""
         ct.watch_check()
         out = b""
         end = time.monotonic() + timeout
@@ -180,22 +193,18 @@ class Session:
             if not data:
                 break
             out += data
+            if until and re.search(until, out.decode(errors="replace"), re.M):
+                break
         return out.decode(errors="replace")
 
     def send(self, line, timeout=1.0):
+        """A line and its answer, returned once the answer is whole: an
+        ok, an error or an alarm, or, for '?', the status report."""
         self.sock.sendall(b"?" if line == "?" else (line + "\n").encode())
-        return self.read(timeout)
+        return self.read(timeout, r">" if line == "?" else r"^(ok|error:\d+|ALARM:\d+)\r?$")
 
     def ask(self, line, timeout=2.0):
-        """send(), returning once the answer is whole: an ok, an error, or,
-        for '?', the status report."""
-        self.sock.sendall(b"?" if line == "?" else (line + "\n").encode())
-        out, end = "", time.monotonic() + timeout
-        while time.monotonic() < end:
-            out += self.read(0.05)
-            if (">" in out if line == "?" else re.search(r"^(ok|error:\d+)\r?$", out, re.M)):
-                break
-        return out
+        return self.send(line, timeout)
 
     def quick_state(self):
         m = re.search(r"<(\w+)", self.ask("?"))
@@ -244,7 +253,13 @@ class Session:
         """Run one move. Returns True when the soft limit blocked it.
         An alarm needs a reset and an unlock before the next move."""
         reply = self.send(gcode, 1.5)
+        if ALARM_SOFT_LIMIT not in reply:
+            reply += self.read(0.3, ALARM_SOFT_LIMIT)    # an alarm the line raises after its ok
         if ALARM_SOFT_LIMIT in reply:
+            # A reset sent before the core waits for it is lost: wait for
+            # its prompt first.
+            if "Reset to continue" not in reply:
+                self.read(1.0, r"Reset to continue")
             self.recover()
             return True
         if not re.search(r"^ok\r?$", reply, re.M):
@@ -261,9 +276,31 @@ class Session:
             return 0
         return sum(1 for b in data if not b & 0x80 and b & 0x25)
 
+    def axis_steps(self):
+        """The X and Y steps the shipped stream moved, net, as the kernel
+        counts them: a tick byte (bit 7 clear) with the X step bit (0x01,
+        its direction bit 0x02 set for -X) or the Y step bit (0x04, its
+        direction bit 0x08 set for +Y)."""
+        try:
+            with open(self.dump, "rb") as f:
+                data = f.read()
+        except OSError:
+            return 0, 0
+        ticks = [b for b in data if not b & 0x80]
+        return (sum((-1 if b & 0x02 else 1) for b in ticks if b & 0x01),
+                sum((1 if b & 0x08 else -1) for b in ticks if b & 0x04))
+
+    def soft_reset(self):
+        """A soft reset at Idle: the core re-reads the parser's position
+        from the step counts, and the home holds."""
+        self.sock.sendall(b"\x18")
+        self.read(2.0, r"Grbl|grblHAL")
+        time.sleep(0.5)
+        self.read(0.5)
+
     def recover(self):
         self.sock.sendall(b"\x18")
-        self.read(1.0)
+        self.read(1.0, r"to unlock\]")  # the reset's banner and its unlock prompt
         self.send("$X")
         if self.state() != "Idle":
             fail("controller did not return to Idle after an alarm")
@@ -290,6 +327,12 @@ def check(ok, ok_msg, fail_msg):
     if not ok:
         fail(fail_msg)
     print("ok   %s" % ok_msg)
+
+
+def mpos_xy(s):
+    """The reported machine X and Y, or None."""
+    m = re.search(r"MPos:(-?[\d.]+),(-?[\d.]+)", s.send("?"))
+    return (float(m.group(1)), float(m.group(2))) if m else None
 
 
 def blocked_both_ways(s, when):
@@ -358,7 +401,8 @@ def referenced_cases():
 
 def homed_cases():
     """After a scripted gfcloud home the bed is the X/Y envelope."""
-    conf = {"lens_hall_edge_z_mm": "3.35", "homing_mode": "gfcloud", "gfcloud_home_cmd": "true"}
+    conf = {"lens_hall_edge_z_mm": "3.35", "homing_mode": "gfcloud", "gfcloud_home_cmd": "true",
+            "envelope_x_mm": "50"}
     s = Session(conf=conf, referenced=True)
     try:
         free_in_xy(s, "before the home")
@@ -385,13 +429,118 @@ def homed_cases():
         refused_still("G90 G0 X%.1f" % (x_travel + 5), "a move past X max")
         refused_still("G90 G0 Y%.1f" % (y_travel + 5), "a move past Y max")
         refused_still("G90 G0 X-1", "a move past X min")
-        reply = s.send("$J=G91X%.1fF1200" % (x_travel + 5), 1.5)
-        check("error:15" in reply, "homed: a jog past the bed is refused with error 15",
-              "homed: a jog past the bed was not refused with error 15: %r" % reply)
-        # The core answers the line after an error with that error again
-        # until an empty line (or a $ command) clears it: the sender's
-        # acknowledgment at compatibility level 0.
-        s.send("", 1.0)
+        # A jog past the bed's X edge (envelope_x_mm 50) stops at the edge;
+        # a lens jog past its range is still refused.
+        reply = s.send("$J=G91X60F6000", 1.5)
+        s.wait_idle()
+        st = s.send("?")
+        m = re.search(r"MPos:(-?[\d.]+)", st)
+        check("ok" in reply and m and abs(float(m.group(1)) - 50.0) < 0.01,
+              "homed: a jog past the bed stops at its edge",
+              "homed: a jog past the bed's X edge at 50 mm got %r and stood at %r" % (reply, st))
+        # A soft reset there re-reads the position from the steps, a
+        # fraction of a step past the edge (the planner rounds the edge to
+        # a whole step). The head is still inside: a Y jog is taken and
+        # moves Y alone, and an outward X jog is taken and ships no X step.
+        s.soft_reset()
+        at = mpos_xy(s)
+        if not at or at[0] <= 50.0:
+            fail("homed: after the reset the head reads %r, not a fraction of a step past the "
+                 "edge, so the case proves nothing" % (at,))
+        steps = s.axis_steps()
+        reply = s.send("$J=G91Y5F6000", 1.5)
+        time.sleep(0.3)
+        s.wait_idle()
+        after, moved = mpos_xy(s), s.axis_steps()
+        check("ok" in reply and after and after[0] == at[0] and moved[0] == steps[0] and moved[1] > steps[1],
+              "homed: after a reset at the edge a Y jog is taken and moves Y alone",
+              "homed: after a reset at the X edge a Y jog got %r, the head went from %r to %r, "
+              "and the X and Y steps from %r to %r" % (reply, at, after, steps, moved))
+        steps = moved
+        reply = s.send("$J=G91X5F6000", 1.5)
+        time.sleep(0.3)
+        s.wait_idle()
+        after, moved = mpos_xy(s), s.axis_steps()
+        check("ok" in reply and after and after[0] == at[0] and moved[0] == steps[0],
+              "homed: after a reset at the edge an outward X jog is taken and ships no X step",
+              "homed: after a reset at the X edge an outward X jog got %r, the head went from %r to "
+              "%r, and the X steps from %d to %d" % (reply, at, after, steps[0], moved[0]))
+        # One whole step past the edge's step is outside: the port's open
+        # envelope takes the head one step on, and after the envelope is
+        # applied again and a soft reset, a Y jog is refused (error 15) and
+        # moves no X or Y step.
+        time.sleep(0.5)                 # the port waits out the sender's last line
+        steps = s.axis_steps()
+        port = ct.PortClient(os.path.join(s.workdir, "grbl.ctl"))
+        try:
+            check(port.request("envelope open") == "ok" and port.request("jog G91X0.005F600") == "ok",
+                  "homed: the port opened the envelope and jogged X+0.005",
+                  "homed: the port's open envelope or its X+0.005 jog was refused")
+            end = time.monotonic() + 2.0    # the one-step jog is shipped before the reset
+            while s.axis_steps()[0] == steps[0] and time.monotonic() < end:
+                time.sleep(0.02)
+            s.wait_idle()
+            check(port.request("envelope apply") == "ok", "homed: the port closed the envelope again",
+                  "homed: the port's envelope apply was refused")
+        finally:
+            port.close()
+        s.soft_reset()
+        moved = s.axis_steps()
+        if moved[0] != steps[0] + 1:
+            fail("homed: the port's X+0.005 jog moved X %d steps, not one, so the case proves "
+                 "nothing" % (moved[0] - steps[0]))
+        steps, at = moved, mpos_xy(s)
+        reply = s.send("$J=G91Y5F6000", 1.5)
+        time.sleep(0.3)
+        s.wait_idle()
+        after, moved = mpos_xy(s), s.axis_steps()
+        check("error:15" in reply and after == at and moved == steps,
+              "homed: one step past the edge a Y jog is refused with error 15 and moves nothing",
+              "homed: one step past the X edge a Y jog got %r, the head went from %r to %r, and "
+              "the X and Y steps from %r to %r" % (reply, at, after, steps, moved))
+        reply = s.send("$J=G91X-1F6000", 1.5)           # back onto the bed
+        s.wait_idle()
+        if "ok" not in reply:
+            fail("homed: a jog from one step past the edge back onto the bed got %r" % reply)
+        # And past its minimum, at the origin.
+        reply = s.send("$J=G91X-60F6000", 1.5)
+        s.wait_idle()
+        at = mpos_xy(s)
+        check("ok" in reply and at and abs(at[0]) < 0.01,
+              "homed: a jog past the bed's minimum stops at its edge",
+              "homed: a jog past the bed's X minimum got %r and stood at %r" % (reply, at))
+        reply = s.send("$J=G91Z20F300", 1.5)
+        check("error:15" in reply, "homed: a lens jog past its range is refused with error 15",
+              "homed: a lens jog past its range was not refused with error 15: %r" % reply)
+        # A head the bed check's open envelope left past the closed edge
+        # (X 70, the edge at 50): a jog that does not name X moves no X, and
+        # an outward X jog is not pulled back against its direction; both
+        # are the core's refusal, with no motion.
+        time.sleep(0.5)                 # the port waits out the sender's last line
+        port = ct.PortClient(os.path.join(s.workdir, "grbl.ctl"))
+        try:
+            check(port.request("envelope open") == "ok" and port.request("jog G91X70F6000") == "ok",
+                  "homed: the port opened the envelope and jogged to X 70",
+                  "homed: the port's open envelope or its jog was refused")
+            s.wait_idle()
+            check(port.request("envelope apply") == "ok", "homed: the port closed the envelope again",
+                  "homed: the port's envelope apply was refused")
+        finally:
+            port.close()
+        time.sleep(0.3)
+        before = mpos_xy(s)
+        check(before and abs(before[0] - 70.0) < 0.01, "homed: the head stands outside the bed at X 70",
+              "homed: the head is not at X 70 after the port's jog: %r" % (before,))
+        for jog, what in (("$J=G91Y5F6000", "a Y jog"), ("$J=G91X5F6000", "an outward X jog")):
+            n0 = s.steps()
+            reply = s.send(jog, 1.5)
+            time.sleep(0.3)
+            s.wait_idle()
+            at = mpos_xy(s)
+            check("error:15" in reply and at == before and s.steps() == n0,
+                  "homed: from outside the bed %s is refused with error 15 and moves nothing" % what,
+                  "homed: from X 70, outside the bed, %s got %r and the head went from %r to %r"
+                  % (what, reply, before, at))
         n0 = s.steps()
         check(not s.move("G90 G0 X10 Y10"), "homed: a move inside the bed runs",
               "homed: a move inside the bed was blocked")
@@ -399,6 +548,27 @@ def homed_cases():
         # The step count the refusals were judged by does see motion.
         check(s.steps() > n0, "homed: the move inside the bed shipped steps",
               "homed: the move inside the bed shipped no step: the stream dump sees no motion")
+        # Two $J lines back to back, as a sender queues jogs: the second
+        # arrives while the first jogs, and both are taken.
+        s.sock.sendall(b"$J=G91X2F600\n$J=G91X2F600\n")
+        reply = s.read(3.0, r"^(?:ok|error:\d+)\r?$[\s\S]*^(?:ok|error:\d+)\r?$")
+        s.wait_idle()
+        at = mpos_xy(s)
+        check(re.findall(r"^(ok|error:\d+)\r?$", reply, re.M) == ["ok", "ok"] and at and abs(at[0] - 14.0) < 0.01,
+              "homed: two $J lines back to back are both taken, and both run",
+              "homed: two $J lines back to back got %r and the head stands at %r" % (reply, at))
+        # A $J line while a program move runs is refused (error 8), and
+        # nothing of it runs behind the move.
+        reply = s.send("G90 G1 X20 F600", 1.5)
+        end = time.monotonic() + 2.0
+        while s.quick_state() != "Run" and time.monotonic() < end:
+            time.sleep(0.02)
+        jog = s.send("$J=G91X1F600", 1.5)
+        s.wait_idle()
+        at = mpos_xy(s)
+        check("ok" in reply and "error:8" in jog and at and abs(at[0] - 20.0) < 0.01,
+              "homed: a $J line while a move runs is refused with error 8, and only the move ran",
+              "homed: a $J line sent while G1 X20 ran got %r and the head stands at %r" % (jog, at))
         # A settings write does not drop them: the driver re-applies the
         # mask after the core clears it.
         s.write_setting("$20=0")

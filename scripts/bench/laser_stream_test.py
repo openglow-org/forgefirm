@@ -130,7 +130,10 @@ over TCP, then checks the dumps against the kernel feeder contract:
      ALARM:17, the window closed, the stream ended dark, no step burst
      shipped (the clamped events are never compressed onto later bytes),
      and no FIRE on the ticks the stalled producer had not reached (rule
-     8 over the session). Unarmed it is a warning in the log and the move completes
+     8 over the session); the session homes first, and the fault drops
+     that reference: homed, a jog past X min is held at the edge, and
+     after $X a jog to X-5 ends there (no X/Y soft limit)
+     and the homing anchor is gone. Unarmed it is a warning in the log and the move completes
      with every step in the stream, compressed
  29. a stall of the kernel write (GFSINK_WRITE_STALL_MS: the sink holds
      the write the way a full ring holds it) stalls nothing but the
@@ -165,7 +168,8 @@ over TCP, then checks the dumps against the kernel feeder contract:
      G30 with an intermediate point, the incremental G28 X0 Y0, and a
      bare G28 ship no FIRE tick, and the cuts before and after them are
      lit
- 35. a canned cycle traverses dark: G73, G81, G82, G83, G85 and G89
+ 35. a canned cycle traverses dark: G73, G81, G82, G83, G85, G86 (its
+     spindle-off, retract and restore) and G89
      under M3, with G1, G0 or G2 modal before each, ship no FIRE tick on
      any move of the cycle (the rapid to the hole, the moves in Z), and
      the cuts between the cycles are lit; under M4 a canned block takes
@@ -839,6 +843,14 @@ def run_session_once(name, steps, conf, workdir, keep, arm_required, env_extra, 
             elif isinstance(step, tuple) and step[0] == "expect_text":
                 if not wait_text(sock, log, step[1], step[2] if len(step) > 2 else 5.0):
                     fail("[%s] the controller never said %r" % (name, step[1]))
+            elif isinstance(step, tuple) and step[0] == "reply":
+                # A line whose answer is judged: ("reply", line, "ok" or "error").
+                sock.sendall((step[1] + "\n").encode())
+                r = read_avail(sock, log, 5.0, until=("ok", "error"))
+                if r != step[2]:
+                    fail("[%s] %r answered %s, not %s" % (name, step[1], r, step[2]))
+            elif isinstance(step, tuple) and step[0] == "call":
+                step[1](state_dir)              # a check of the state directory mid-session
             elif isinstance(step, tuple) and step[0] == "reconnect":
                 # A sender change: the socket closes and a new one connects.
                 sock.close()
@@ -1615,11 +1627,12 @@ def rule_34_go_home_dark():
 
 def rule_35_canned_dark():
     """Rule 35: a canned cycle traverses dark. In laser mode G73, G81, G82,
-    G83, G85 and G89 are restricted laser motions: every move of a cycle
-    (the rapid to the hole, the rapid to R, the feeds in Z, the retracts)
-    is planned at zero power, whatever motion mode was modal before it
-    (G1, G0 and G2 each come before two of the six), and the cuts between
-    the cycles are lit. The one session, canned-m3, proves the rule under
+    G83, G85, G86 and G89 are restricted laser motions: every move of a
+    cycle (the rapid to the hole, the rapid to R, the feeds in Z, the
+    retracts) is planned at zero power, whatever motion mode was modal
+    before it (G1, G0 and G2 each come before two of the first six), and
+    the cuts between the cycles are lit; G86's spindle-off before its
+    retract and its restore after it light nothing. The one session, canned-m3, proves the rule under
     M4 as well: a restricted block is never rate-adjusted, so under M4 a
     canned block is planned static at zero, on the same path as under M3
     (rule 34 keeps its M4 half, where the core takes another path: no
@@ -1643,9 +1656,11 @@ def rule_35_canned_dark():
         "G85 X53 Y53 Z3.0 R3.5 F600", "G80",
         "G2 X49 Y53 I-2 J0 F1200",                  # a cut: G2 modal
         "G89 X53 Y50 Z3.0 R3.5 P0.05 F600", "G80",
-        "G1 X58 Y50 F1200",                         # the cut after
+        "G1 X58 Y50 F1200",                         # a cut: G1 modal
+        "G86 X53 Y53 Z3.0 R3.5 P0.05 F600", "G80",  # its spindle-off, retract and restore
+        "G1 X58 Y53 F1200",                         # the cut after
     ]
-    cuts = 5
+    cuts = 6
     name = "canned-m3"
     steps = ["G90", "G21", "G0 X50 Y50", WAIT_IDLE, "F1200", "M3 S1000"]
     for line in cycles:
@@ -1673,8 +1688,8 @@ def rule_35_canned_dark():
             if not any(t & 0x20 for r in runs[a + 1:b] for t in ticks[r[0]:r[1] + 1]):
                 fail("[%s] no Z step between cut %d and cut %d: no canned cycle ran there"
                      % (name, lit.index(a) + 1, lit.index(b) + 1))
-        print("PASS [%s]: six canned cycles and the rapids between them shipped no FIRE tick "
-              "(%d moves); the five cuts between the cycles are lit" % (name, len(runs) - cuts))
+        print("PASS [%s]: seven canned cycles and the rapids between them shipped no FIRE tick "
+              "(%d moves); the six cuts between the cycles are lit" % (name, len(runs) - cuts))
 
     run_session(name, steps, conf=DENSITY_CONF_FLOORED, needs_reference=True, judge=judge)
 
@@ -2085,14 +2100,42 @@ def main():
         return worst
 
     # 28a: the armed stall is a fault. The job ends in ALARM:17; a reset
-    # and an unlock bring the controller back so the session can end.
-    steps = ARMED_STALL_JOB + [("wait_state", "Alarm", 6.0), ("expect_text", "laser disarmed", 3.0),
-                               ("rt", b"\x18"), ("sleep", 1.0), "$X"]
-    data = run_session("stall-armed", steps, conf=DENSITY_CONF_FLOORED,
+    # and an unlock bring the controller back so the session can end. The
+    # session homes first (the scripted gfcloud home): the fault drops the
+    # reference it set. Homed, a jog past X min is held at the edge (the
+    # X/Y soft limits: no motion, Idle) and the anchor is published; after
+    # the fault and $X, a jog to X-5 ends there (no soft limit: X and Y are
+    # not homed) and the anchor is gone.
+    def anchor_is(present):
+        def judge_anchor(state_dir):
+            if os.path.exists(os.path.join(state_dir, "grblhal.homed")) != present:
+                fail("[stall-armed] the homing anchor is %s" % ("missing after the home" if present
+                                                               else "still there after the fault"))
+        return judge_anchor
+    steps = (["$H", WAIT_IDLE, ("reply", "$J=G91X-1000F600", "ok"), ("sleep", 0.3), ("poll",),
+              ("call", anchor_is(True))]
+             + ARMED_STALL_JOB
+             + [("wait_state", "Alarm", 6.0), ("expect_text", "laser disarmed", 3.0),
+                ("rt", b"\x18"), ("sleep", 1.0), "$X", ("call", anchor_is(False)),
+                ("reply", "$J=G90X-5F600", "ok"), WAIT_IDLE, ("poll",)])
+    data = run_session("stall-armed", steps,
+                       conf=DENSITY_CONF_FLOORED + "homing_mode = gfcloud\ngfcloud_home_cmd = true\n",
                        env_extra={"GFSINK_STALL_MS": "300"})
     text, err = run_session.text, run_session.err
+    held = run_session.polls[0] if run_session.polls else ""
+    if not held.startswith("<Idle"):
+        fail("[stall-armed] homed, a jog past X min was not held at the edge: %r" % held)
+    after = run_session.polls[1] if len(run_session.polls) > 1 else ""
+    m = re.search(r"MPos:(-?[\d.]+)", after)
+    if not m or float(m.group(1)) > -4.0:
+        fail("[stall-armed] after the fault and $X a jog to X-5 did not run past X0: %r" % after)
     if "ALARM:17" not in text:
         fail("[stall-armed] a producer stall inside the armed window did not fault (no ALARM:17)")
+    # The sender is told the cause and that the reference went, ahead of
+    # the alarm: its stock recovery unlocks after ALARM:17.
+    told = text.find("Home before the coordinates are trusted")
+    if told < 0 or told > text.find("ALARM:17") or "late steps while the laser was armed" not in text:
+        fail("[stall-armed] no message naming the cause and the lost reference ahead of ALARM:17")
     if "late events while the laser is armed" not in err:
         fail("[stall-armed] the fault was not named in the log")
     ticks = tick_bytes(data)
@@ -2108,8 +2151,8 @@ def main():
     if seq != ["unlock", "lock"]:
         fail("[stall-armed] latch ownership sequence %s, expected unlock (arm), lock (the fault)" % seq)
     print("PASS [stall-armed]: a 300 ms producer stall while armed faulted with ALARM:17, "
-          "%d steps per 100 ticks at most (planned %.1f), ends dark, latch %s"
-          % (burst, PLANNED_PER_100, seq))
+          "%d steps per 100 ticks at most (planned %.1f), ends dark, latch %s; the home's "
+          "reference and its anchor went with the fault" % (burst, PLANNED_PER_100, seq))
 
     # 28b: unarmed, the same stall is a warning and the move completes with
     # every step, compressed.

@@ -24,6 +24,8 @@ the null-sink controller against it, and reads every report as it arrives.
              (GFHOME_DEADLINE, on the monotonic clock the two share): the
              default 300 s budget less the 30 s its last steps keep, counted
              from the $H
+  runner-fails  a runner that exits with an error: the sender reads a line
+             that names the failure ahead of ALARM:18
 
 Usage: cool_report_test.py <path-to-grblHAL_glowforge>
 """
@@ -197,6 +199,36 @@ def without(name, r):
         fail("[%s] a header that must not be sent: %s" % (name, r["headers"]))
 
 
+def runner_fails():
+    """A homing runner that fails: the sender reads why ahead of ALARM:18."""
+    lis = Listener()
+    ctl = Controller(lis, SECRET, runner_cmd="exit 3")
+    try:
+        s = ctl.sender()
+        time.sleep(0.5)
+        s.sendall(b"$H\n")
+        got = b""
+        end = time.monotonic() + 10
+        while time.monotonic() < end and b"ALARM:18" not in got:
+            try:
+                chunk = s.recv(4096)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            got += chunk
+        s.close()
+        text = got.decode(errors="replace")
+        why = text.find("Homing failed: the homing runner exited with status 3")
+        alarm = text.find("ALARM:18")
+        if alarm < 0 or why < 0 or why > alarm:
+            fail("[runner-fails] no line naming the runner's failure ahead of ALARM:18: %r" % text[-300:])
+        print("ok: runner-fails (the failure named ahead of ALARM:18)")
+    finally:
+        ctl.close()
+        lis.close()
+
+
 def main():
     if not os.path.exists(BIN):
         fail("no controller binary at %s" % BIN)
@@ -207,6 +239,7 @@ def main():
         run("malformed-%d" % i, bad, without)
     run("runner", SECRET, with_secret, runner=True, handed=SECRET)
     run("runner-none", None, without, runner=True)
+    runner_fails()
     print("cool_report_test: all passed")
 
 

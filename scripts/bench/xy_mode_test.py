@@ -12,12 +12,16 @@ ramp. This harness drives the native grblHAL_glowforge binary in
 null-sink mode (no hardware, no root) over TCP, one process per config:
 
   1. no key: x32, $100/$101 = 213.333, and $110 stands; a $120 below
-     its floor is refused, one at it taken, and a G65 P1 write of $121
-     below its floor is held at it
+     its floor is refused, one at it taken, and a $0121= write below
+     its floor is held at it; a G65 P1 write of $30 is refused, in
+     check mode too, and its read taken
   2. xy_microsteps = 16: 106.667; a typed $100 is overwritten on the
      spot; $110 is left alone under a tick that carries it
   3. GFSINK_RATE lowered under the mode's tick: $110/$111 are held at
      the feed the tick carries, one step per tick per axis
+  4. a settings store that takes no byte (EEPROM.DAT on /dev/full): a $
+     write is answered ok from the RAM copy, and the failed syncs are
+     reported ("Settings write failed!")
 
 Each mode's derivations, and a value that is not a mode, are the host
 unit test's (xy_scale_test.c in grblHAL-glowforge).
@@ -63,8 +67,10 @@ class Session:
     """One null-sink controller process with its own settings store and
     its own shared config file."""
 
-    def __init__(self, conf=None, env_extra=None):
+    def __init__(self, conf=None, env_extra=None, eeprom=None):
         self.workdir = tempfile.mkdtemp(prefix="xy-mode-")
+        if eeprom:
+            os.symlink(eeprom, os.path.join(self.workdir, "EEPROM.DAT"))
         env = dict(os.environ, GF_STATE_DIR=self.workdir, FFLOG_STDERR="1",
                    FFLOG_LEVEL="info")
         for key in ("GFSINK", "GFSINK_RATE", "GF_SWITCH_FILE", "GF_VERDICT_FILE"):
@@ -94,7 +100,9 @@ class Session:
         fail("cannot connect to the controller (exit=%s)\n%s"
              % (self.proc.poll(), err.decode(errors="replace")))
 
-    def read(self, timeout=0.8):
+    def read(self, timeout=0.8, until=None):
+        """What arrives in `timeout`, or up to the first match of the
+        regex `until`."""
         out = b""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -106,11 +114,15 @@ class Session:
             if not data:
                 break
             out += data
+            if until and re.search(until, out.decode(errors="replace"), re.M):
+                break
         return out.decode(errors="replace")
 
     def send(self, line, timeout=1.0):
+        """A line and its answer, returned once the answer (an ok or an
+        error) is whole, or at `timeout`."""
         self.sock.sendall((line + "\n").encode())
-        return self.read(timeout)
+        return self.read(timeout, r"^(ok|error:\d+)\r?$")
 
     def setting(self, key):
         reply = self.send(key)
@@ -165,16 +177,38 @@ def case_default():
         check(near(rate, 12000.0), "$110=%.0f stands at x32" % rate,
               "$110 is %.3f at x32, want 12000" % rate)
         # $120-$122 have a floor (and $110-$112 a cap): a $ write past it
-        # is refused, one at it is taken, and a G65 P1 write past it, which
-        # no $ line carries, is held at it.
+        # is refused, one at it is taken, and a write past it that the
+        # refusal does not see ($0121= is stored as $121) is held at it.
         reply = s.send("$120=349")
         check("error:52" in reply, "$120=349 is refused", "$120=349 was not refused (%r)" % reply)
         s.write_setting("$120=350")
         print("ok   $120=350 is taken")
-        reply = s.send("G65 P1 Q121 S2")
+        reply = s.send("$0121=2")
         got = s.setting("$121")
-        check("ok" in reply and near(got, 295.0), "a G65 P1 write of $121=2 is held at %.3f" % got,
-              "a G65 P1 write of $121=2 left $121 at %.3f (%r)" % (got, reply))
+        check("ok" in reply and near(got, 295.0), "a $0121=2 write is held at %.3f" % got,
+              "a $0121=2 write left $121 at %.3f (%r)" % (got, reply))
+        # A G65 P1 line writes no setting, in any state (check mode
+        # included): $30=100 would make M3 S100 fire on every tick. Its
+        # read is taken.
+        for where in ("", " in check mode"):
+            if where:
+                s.send("$C", 0.5)
+            reply = s.send("G65 P1 Q30 S100", 0.5)
+            if where:
+                s.send("$C", 0.5)
+                s.read(0.5)             # leaving check mode is a soft reset: its banner
+            got = s.setting("$30")
+            check("error:20" in reply and near(got, 1000.0), "a G65 P1 write of $30%s is refused" % where,
+                  "a G65 P1 write of $30%s left $30 at %.3f (%r)" % (where, got, reply))
+        reply = s.send("G65 P1 Q30", 0.5)
+        check(reply.strip().endswith("ok"), "a G65 P1 read is taken", "a G65 P1 read was refused (%r)" % reply)
+        # A pinned setting's write answers ok and is put back: the sender
+        # is told which setting is the machine's.
+        reply = s.send("$32=0", 0.5)
+        got = s.setting("$32")
+        check("$32 is set by the machine" in reply and near(got, 1.0),
+              "a $32=0 write is put back and the sender told why",
+              "a $32=0 write left $32 at %.3f, or said nothing (%r)" % (got, reply))
     finally:
         s.close()
 
@@ -215,12 +249,27 @@ def case_low_tick():
         s.close()
 
 
+def case_store_fails():
+    # The settings store on a device that takes no byte (/dev/full): a $
+    # write is answered from the RAM copy, and the store's failed syncs
+    # are reported to the sender.
+    s = Session(eeprom="/dev/full")
+    try:
+        reply = s.send("$11=0.02", 2.0)
+        check("ok" in reply and "Settings write failed" in reply + s.read(1.0),
+              "a settings write the store cannot keep is answered ok and reported as failed",
+              "a settings write the store cannot keep was not reported: %r" % reply)
+    finally:
+        s.close()
+
+
 def main():
     if not os.path.isfile(BIN):
         fail("no controller binary at %s" % BIN)
     case_default()
     case_x16()
     case_low_tick()
+    case_store_fails()
     print("PASS xy_mode_test")
 
 

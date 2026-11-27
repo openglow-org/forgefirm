@@ -8,6 +8,12 @@
 # recipe work directory. Regenerate a cleaned toolchain path with:
 # bitbake ulfius.
 #
+# The build is the image's: Release with NDEBUG, -O2, the stack protector,
+# FORTIFY and 64-bit time, as the recipe's cmake class builds it and as the
+# driver's armhf CI job compiles it, so a drill on a hot-deployed binary
+# proves the code the image ships. Record the binary's `-v` (build type,
+# compiler, flags) with each bench measurement made on it.
+#
 # Environment (defaults derive from this script's location, assuming
 # the standard multi-repo checkout layout):
 #   FF_SRC_TOP    checkout holding the sibling repos
@@ -25,8 +31,8 @@ rm -rf build-arm
 cmake -B build-arm \
   -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=arm \
   -DCMAKE_C_COMPILER=arm-fslc-linux-gnueabi-gcc \
-  -DCMAKE_BUILD_TYPE=None \
-  "-DCMAKE_C_FLAGS=--sysroot=$TC/recipe-sysroot -mthumb -mfpu=neon -mfloat-abi=hard -mcpu=cortex-a9 -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64 -O1 -g" \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG \
+  "-DCMAKE_C_FLAGS=--sysroot=$TC/recipe-sysroot -mthumb -mfpu=neon -mfloat-abi=hard -mcpu=cortex-a9 -O2 -pipe -g -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -Werror=format-security -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64" \
   "-DCMAKE_EXE_LINKER_FLAGS=--sysroot=$TC/recipe-sysroot" \
   > "$LOG" 2>&1
 cmake --build build-arm -j8 >> "$LOG" 2>&1 || { tail -30 "$LOG"; exit 1; }

@@ -29,7 +29,9 @@ sender on the Grbl socket, and the port client of ctlport_test.py:
      sender's response count stays exact and it is told the mode; the op
      is refused out of form (error:invalid), during a program
      (busy:state), and while a job waits at a package's M-code
-     (busy:mcode)
+     (busy:mcode); a switch whose marker cannot be saved changes no mode,
+     the port's op is answered error:saved with no hold, and the sender's
+     M103 holds its job
   6. the mode survives a soft reset, and a controller restart: a start with
      the marker present takes the lens reference in the tray-out frame,
      and one without it in the tray-in frame
@@ -378,6 +380,38 @@ def test_port(s):
           "and the mode told; refused out of form, during a program, and at a package's M-code")
 
 
+def test_unsaved(s):
+    """A switch whose marker cannot be saved (a folder where the marker
+    goes): the mode stays; the port's op is answered error:saved with no
+    hold, and the sender's M103 holds its job."""
+    s.quiet()
+    if s.tray() != "in":
+        fail("[unsaved] the case starts with the tray in, not %r" % s.tray())
+    os.mkdir(s.marker)
+    try:
+        r = s.port.request("tray out")
+        s.quiet()
+        st = s.state()
+        if r != "error:saved" or st["tray"] != "in" or st["state"] != "Idle":
+            fail("[unsaved] the port's tray out with no marker saved got %r, state %r" % (r, st))
+        s.sender.send("M103 P1")
+        for _ in range(40):
+            st = s.state()
+            if st["state"] == "Hold":
+                break
+            time.sleep(0.05)
+        else:
+            fail("[unsaved] the sender's M103 P1 with no marker saved did not hold its job: %r" % st)
+        if st["tray"] != "in":
+            fail("[unsaved] the mode changed with no marker saved: %r" % st)
+        s.sender.realtime(b"~")
+        s.sender.wait_state("Idle")
+    finally:
+        os.rmdir(s.marker)
+    print("PASS [unsaved]: a marker that cannot be saved changes no mode; the port's op is answered "
+          "error:saved with no hold, the sender's M103 holds its job")
+
+
 def test_persistence(s):
     s.sender.send("M103 P1")
     s.sender.realtime(b"\x18")
@@ -476,6 +510,7 @@ def shared_cases():
         test_errors(s)
         test_barrier(s)
         test_port(s)
+        test_unsaved(s)
         test_persistence(s)
     finally:
         s.close()

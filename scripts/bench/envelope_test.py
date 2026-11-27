@@ -10,7 +10,7 @@ scripted sender and the port client of ctlport_test.py, homing manually
 (nothing moves; X and Y become homed and the envelope is set):
 
   1. envelope_x_mm and _y set the far edges at a home, and a jog past one
-     is the core's error:15 (an unset key being the travel, and a key held
+     is held at it (an unset key being the travel, and a key held
      to GFHOME_ENVELOPE_MIN_MM and to the travel plus
      GFHOME_ENVELOPE_EXTRA_MM, are lens_home_test.c's in grblHAL-glowforge)
   2. the port's envelope open: refused before a home (error:homed); after
@@ -26,8 +26,8 @@ scripted sender and the port client of ctlport_test.py, homing manually
   6. late step events outside a window drop a reference when they owed
      its axis a full step, and only that one, and the sender is told
      which: a stall the controller is asked for (GFSINK_STALL_MS) in a fast
-     X jog drops X and Y (they are no longer homed, and a jog past the X
-     travel runs) and keeps the lens (a lens jog runs); one in a lens jog
+     X jog drops X and Y (they are no longer homed, and a jog past X0
+     runs) and keeps the lens (a lens jog runs); one in a lens jog
      drops the lens (a lens jog is refused, error:15) and keeps X and Y
      (still homed). The threshold is the microstep mode read at the start: one
      stall in a slow X jog owes X a full step at x8 and drops X and Y, and
@@ -73,20 +73,28 @@ def home(s):
     s.sender.wait_state("Idle")
 
 
-def jog_to(s, axis, mm):
-    """The sender's absolute jog; its response (ok or error:N), and back to 10 mm when it ran."""
+def jog_end(s, axis, mm):
+    """The sender's absolute jog: its response (ok or error:N) and where the
+    head stands after it, to the 0.01 mm."""
     r = s.sender.send("$J=G90 G21 %s%.3f F6000" % (axis, mm))
     s.sender.wait_state("Idle")
-    if r == "ok":
-        s.sender.send("$J=G90 G21 %s10 F6000" % axis)
-        s.sender.wait_state("Idle")
-    return r
+    return r, round(s.port.state()["mpos"]["XYZ".index(axis)], 2)
 
 
-def edge(s, axis, inside, outside, what):
-    a, b = jog_to(s, axis, inside), jog_to(s, axis, outside)
-    if a != "ok" or b != "error:15":
-        fail("[%s] %s: a jog to %.2f -> %s, to %.2f -> %s" % (what, axis, inside, a, outside, b))
+def edge(s, axis, inside, outside, at, what):
+    """The sender's jogs to `inside`, then on to `outside`, past the edge
+    `at`: the second is held at the edge. Then back to 10 mm."""
+    i = "XYZ".index(axis)
+    a = s.sender.send("$J=G90 G21 %s%.3f F6000" % (axis, inside))
+    s.sender.wait_state("Idle")
+    b = s.sender.send("$J=G90 G21 %s%.3f F6000" % (axis, outside))
+    s.sender.wait_state("Idle")
+    got = s.port.state()["mpos"][i]
+    s.sender.send("$J=G90 G21 %s10 F6000" % axis)
+    s.sender.wait_state("Idle")
+    if a != "ok" or b != "ok" or abs(got - at) > 0.01:
+        fail("[%s] %s: a jog to %.2f -> %s, on to %.2f -> %s, held at %.3f (the edge %.2f)"
+             % (what, axis, inside, a, outside, b, got, at))
 
 
 def port_idle(s, timeout=20.0):
@@ -99,20 +107,19 @@ def port_idle(s, timeout=20.0):
     fail("the port never saw Idle: %r" % s.port.state())
 
 
-def port_jog_to(s, axis, mm):
-    """The port's absolute jog, which leaves an open envelope open."""
-    r = s.port.request("jog G90 G21 %s%.3f F6000" % (axis, mm))
+def port_edge(s, axis, inside, outside, at, what):
+    """The port's jogs to `inside`, then on to `outside`, past the edge `at`:
+    the second is held at the edge. Then back to 10 mm."""
+    i = "XYZ".index(axis)
+    a = s.port.request("jog G90 G21 %s%.3f F6000" % (axis, inside))
     port_idle(s)
-    if r == "ok":
-        s.port.request("jog G90 G21 %s10 F6000" % axis)
-        port_idle(s)
-    return r
-
-
-def port_edge(s, axis, inside, outside, what):
-    a, b = port_jog_to(s, axis, inside), port_jog_to(s, axis, outside)
-    if a != "ok" or b != "error:15":
-        fail("[%s] %s: a port jog to %.2f -> %s, to %.2f -> %s" % (what, axis, inside, a, outside, b))
+    b = s.port.request("jog G90 G21 %s%.3f F6000" % (axis, outside))
+    got = port_idle(s)["mpos"][i]
+    s.port.request("jog G90 G21 %s10 F6000" % axis)
+    port_idle(s)
+    if a != "ok" or b != "ok" or abs(got - at) > 0.01:
+        fail("[%s] %s: a port jog to %.2f -> %s, on to %.2f -> %s, held at %.3f (the edge %.2f)"
+             % (what, axis, inside, a, outside, b, got, at))
 
 
 def envelope_open(s):
@@ -136,8 +143,8 @@ def saw_within(s, needle, seconds=2.0):
 def test_measured(s):
     conf(s, envelope_x_mm=480, envelope_y_mm=284.5)
     home(s)
-    edge(s, "X", 479, 481, "measured")
-    edge(s, "Y", 284, 285, "measured")
+    edge(s, "X", 479, 481, 480, "measured")
+    edge(s, "Y", 284, 285, 284.5, "measured")
     print("PASS [measured]: envelope_x_mm 480 and envelope_y_mm 284.5 (past the travel) are the far edges at a home")
 
 
@@ -148,15 +155,15 @@ def test_open_apply(s):
     open_envelope(s, "open")
     if saw_within(s, "Envelope open for the bed check") <= before:
         fail("[open] the sender got no [MSG:] for the open envelope: %r" % s.sender.other[-4:])
-    port_edge(s, "X", TRAVEL_X + EXTRA - 1, TRAVEL_X + EXTRA + 1, "open")
-    port_edge(s, "Y", TRAVEL_Y + EXTRA - 1, TRAVEL_Y + EXTRA + 1, "open")
+    port_edge(s, "X", TRAVEL_X + EXTRA - 1, TRAVEL_X + EXTRA + 1, TRAVEL_X + EXTRA, "open")
+    port_edge(s, "Y", TRAVEL_Y + EXTRA - 1, TRAVEL_Y + EXTRA + 1, TRAVEL_Y + EXTRA, "open")
     if not envelope_open(s):
         fail("[open] the port's own jogs closed the envelope")
     r = s.port.request("envelope apply")
     if r != "ok" or envelope_open(s):
         fail("[apply] envelope apply -> %r, state %r" % (r, s.port.state()))
-    edge(s, "X", 479, 481, "apply")
-    edge(s, "Y", 249, 251, "apply")
+    edge(s, "X", 479, 481, 480, "apply")
+    edge(s, "Y", 249, 251, 250, "apply")
     print("PASS [open-apply]: open, the port's jogs reach the travel plus 30 mm; apply, the keys' edges again, "
           "no home")
 
@@ -171,22 +178,24 @@ def test_sender_closes(s):
     if not envelope_open(s):
         fail("[sender] a status poll or an empty line closed the envelope")
     before = s.sender.saw("Bed check envelope closed")
+    # The sender's jog into the open envelope's margin is held at the keys'
+    # edge: the envelope closed before the core read the line.
     r = s.sender.send("$J=G90 G21 X%.3f F6000" % (TRAVEL_X + EXTRA - 1))
     s.sender.wait_state("Idle")
-    if r != "error:15":
-        fail("[sender] the sender's jog into the open envelope's margin -> %r: the core read it before the "
-             "envelope closed" % r)
+    at = s.port.state()["mpos"][0]
+    if r != "ok" or abs(at - 480) > 0.01:
+        fail("[sender] the sender's jog into the open envelope's margin -> %r, held at %.3f, not at the keys' "
+             "edge 480: the core read it before the envelope closed" % (r, at))
     if envelope_open(s) or saw_within(s, "Bed check envelope closed") <= before:
         fail("[sender] the sender's line did not close the envelope: %r" % s.port.state())
-    edge(s, "X", 479, 481, "sender")
     # A port jog running when the sender's line arrives is canceled first.
+    s.sender.send("$J=G90 G21 X10 F6000")
+    s.sender.wait_state("Idle")
     open_envelope(s, "sender-jog")
     x0 = s.port.state()["mpos"][0]
     if s.port.request("jog G91 G21 X300 F6000") != "ok":
         fail("[sender-jog] the long port jog was refused")
     time.sleep(0.7)
-    # A jog line: the core holds a G-code line's parser error for the next
-    # one, and the edge above ended in error:15.
     r = s.sender.send("$J=G90 G21 X20 F6000", timeout=10.0)
     s.sender.wait_state("Idle")
     st = s.port.state()
@@ -207,7 +216,7 @@ def test_reset_closes(s):
     if s.sender.state() == "Alarm":
         s.sender.send("$X")
     s.sender.wait_state("Idle")
-    edge(s, "X", 479, 481, "reset")
+    edge(s, "X", 479, 481, 480, "reset")
     open_envelope(s, "client")
     s.port.close()
     s.port = ct.PortClient(s.path)
@@ -313,8 +322,8 @@ def late_steps(stall_ms, jog, what, mode=32, mid=None, pre=(), up=0.0):
     mode is read at the controller's start, so the settings are written
     before it. Returns what the sender was told (X and Y's drop, the
     lens's), whether X and Y are still homed, the run's logged count of
-    late events, how the jogs after the drop and a jog past the X travel
-    were answered, and with mid, lens_moves_on's verdict."""
+    late events, how the jogs after the drop were answered, where a jog
+    past X0 left the head, and with mid, lens_moves_on's verdict."""
     s = ct.Session(env_extra={"GFSINK_STALL_MS": str(stall_ms)}, conf_extra="xy_microsteps = %d\n" % mode,
                    state_files={"lens.home": "edge 0 3 3\n"})
     try:
@@ -342,7 +351,7 @@ def late_steps(stall_ms, jog, what, mode=32, mid=None, pre=(), up=0.0):
         r["told"] = (bool(saw_within(s, DROP_XY_MSG, 1.0)), bool(saw_within(s, DROP_Z_MSG, 0.2)))
         r["xy_homed"] = s.port.state()["homed"] & 3 == 3
         r["lens"], r["small"], r["inside"] = after_drop(s)
-        r["past"] = jog_to(s, "X", TRAVEL_X + 10)
+        r["past"] = jog_end(s, "X", -10)
         return r
     finally:
         s.close()
@@ -362,16 +371,18 @@ def after_drop(s):
 
 def judge_late(r, what, want):
     """A late_steps result, judged: want is (X and Y dropped, the lens
-    dropped). Dropped X and Y are no longer homed and a jog past the X
-    travel runs; kept ones stay homed. A dropped lens refuses both lens
+    dropped). Dropped X and Y are no longer homed and a jog to X-10 runs
+    past X0 (to about -10: the late steps moved the count); kept ones stay
+    homed, and the jog is held at X0. A dropped lens refuses both lens
     jogs, a kept one runs them. An X jog inside the travel runs whatever
     was dropped."""
     drop_xy, drop_z = want
     zwant = "error:15" if drop_z else "ok"
     if r["told"] != want or r["xy_homed"] == drop_xy or r["lens"] != zwant or r["small"] != zwant or \
-            r["inside"] != "ok" or r["past"] != ("ok" if drop_xy else "error:15"):
+            r["inside"] != "ok" or r["past"][0] != "ok" or \
+            not (r["past"][1] < -5.0 if drop_xy else abs(r["past"][1]) < 0.01):
         fail("[%s] want X and Y %s and the lens %s (%d late events): told X and Y, the lens %r; X and Y homed "
-             "%r; lens jogs -> %s, %s; an X jog inside the travel -> %s; a jog past the X travel -> %s"
+             "%r; lens jogs -> %s, %s; an X jog inside the travel -> %s; a jog to X-10 -> %s"
              % (what, "dropped" if drop_xy else "kept", "dropped" if drop_z else "kept", r["count"], r["told"],
                 r["xy_homed"], r["lens"], r["small"], r["inside"], r["past"]))
 

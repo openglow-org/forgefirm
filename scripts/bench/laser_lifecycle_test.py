@@ -162,6 +162,17 @@ reported messages:
      cut held by a pause-tier verdict, the sender's !, then the verdict
      clears, and the job stays held, with no FIRE tick shipped, until
      the operator's ~ (test_an_operator_pause_outlives_a_cooling_hold)
+ 37. the power scale holds inside the window: a job at a sync point
+     (G4 P0) is at Idle with its window open, and a write there of $30,
+     $31, $33, $35 or $36 (also as $030=, $30.0=, $30.0009=, $36.0005=
+     or $36x=), or a $RST=$ or
+     $RST=*, is refused (error 8, named) and changes nothing, while a
+     read of $36 answers its value and ok; an M102
+     behind the refused $36 write cuts at the first cut's FIRE fraction;
+     $RST=& and $RST=# are taken inside a window; a bare $RST answers
+     error 3 and the controller lives; with no window, before the job and
+     after its M2, a $30 write and a $RST=$ are taken
+     (test_the_power_settings_wait_for_the_window)
 
 The disarm grace is shortened via a temp config (GFHOME_CONF), the
 cooling verdict is published hermetically (GF_VERDICT_FILE), the same
@@ -2074,6 +2085,144 @@ def test_manual_home_closes_the_window():
         s.close()
 
 
+def test_the_power_settings_wait_for_the_window():
+    """Rule 37: a job at a sync point (G4 P0) is at Idle with its window
+    open; a write there of a power setting ($30, $31, $33, $35, $36, the
+    id in any form the core stores it from: $030=, $30.0=, a fraction
+    within 0.001 above it, $36.0005= and $30.0009=, and a number with
+    letters behind it, $36x=), and $RST=$ and $RST=*,
+    are refused with error 8 and a line that names them, and the settings
+    keep their values, while a read of one ($36) answers its value and ok;
+    an M102 behind the refused $36 write leaves the
+    next cut's FIRE fraction at the first cut's. $RST=& and $RST=# are
+    taken inside a window (each closes it with the reset it forces) and
+    change no power setting. A bare $RST answers error 3, and the
+    controller lives, with no window and inside one. With no window,
+    before the job and after its M2, a $30 and a $36 write are taken, and
+    so is $RST=$ (the defaults back)."""
+    tag = "power-settings"
+    s = Session(tag, disarm_s=60, switches=SW_CLOSED, dump=True)
+
+    def answer(line):
+        mark = len(s.log)
+        r = send_line(s.sock, line, s.log, tolerate_error=True)
+        return r, "".join(s.log[mark:])
+
+    def cut(x):
+        """A lit G1 to X `x` at F600, then a sync point: the FIRE ticks'
+        share of the ticks it shipped."""
+        mark = s.dump_size()
+        send_line(s.sock, "G1 X%d F600" % x, s.log)
+        send_line(s.sock, "G4 P0", s.log)
+        time.sleep(0.5)
+        with open(s.dump, "rb") as f:
+            f.seek(mark)
+            ticks = [b for b in f.read() if not b & 0x80]
+        return sum(1 for b in ticks if b & 0x10) / max(1, len(ticks))
+
+    def bare_rst(where):
+        mark = len(s.log)
+        s.sock.sendall(b"$RST\n")
+        r = read_avail(s.sock, s.log, 5.0, until=("ok", "error"))
+        said = "".join(s.log[mark:])
+        if r != "error" or "error:3" not in said or s.proc.poll() is not None:
+            fail("[%s] a bare $RST %s got %r and the controller %s" % (
+                tag, where, said, "exited" if s.proc.poll() is not None else "lives"))
+        if s.setting(30) is None:
+            fail("[%s] the controller did not answer after a bare $RST %s" % (tag, where))
+
+    def taken_in_window(form, x):
+        """`form` inside a fresh window at a sync point: answered ok, and
+        the reset it forces closes the window."""
+        closed = s.disarmed_count()
+        arm_by_press(s, tag, "M3 S1000")
+        send_line(s.sock, "G1 X%d F600" % x, s.log)
+        send_line(s.sock, "G4 P0", s.log)
+        if s.disarmed_count() != closed:
+            fail("[%s] the window closed before %s, so the case proves nothing" % (tag, form))
+        r, said = answer(form)
+        if r != "ok" or not wait_for_new(s.log, DISARMED, closed, 3, s.sock):
+            fail("[%s] %s inside the window got %r, or its reset did not close the window"
+                 % (tag, form, said))
+        time.sleep(1.0)                 # the reset the restore forces
+        read_avail(s.sock, s.log, 0.5)
+
+    try:
+        if answer("$30=800")[0] != "ok" or s.setting(30) != 800.0:
+            fail("[%s] a $30 write at Idle with no window was not taken" % tag)
+        if answer("$36=50")[0] != "ok" or s.setting(36) != 50.0:
+            fail("[%s] a $36 write at Idle with no window was not taken" % tag)
+        bare_rst("with no window")
+        arm_by_press(s, tag, "M3 S1000")
+        first = cut(10)
+        if first <= 0.0:
+            fail("[%s] the first cut shipped no FIRE tick, so the case proves nothing" % tag)
+        refusals = [(30, "$30=100"), (31, "$31=500"), (33, "$33=%d" % (s.setting(33) + 100)),
+                    (35, "$35=90"), (36, "$36=100"), (30, "$030=100"), (30, "$30.0=100"),
+                    (36, "$36.0005=100"), (30, "$30.0009=100"), (36, "$36x=100")]
+        for n, line in refusals:
+            was = s.setting(n)
+            r, said = answer(line)
+            if r != "error" or "error:8" not in said or ("$%d is not written" % n) not in said:
+                fail("[%s] %s inside the window was not refused with error 8 and its name (%r)"
+                     % (tag, line, said))
+            if s.setting(n) != was:
+                fail("[%s] a refused %s changed $%d" % (tag, line, n))
+        # A read of one ($36, no '=') is the core's: its value and ok.
+        r, said = answer("$36")
+        if r != "ok" or "$36=50" not in said or "error" in said:
+            fail("[%s] a read of $36 inside the window was not answered with its value and ok "
+                 "(%r)" % (tag, said))
+        # $RST=$ and $RST=* restore $30 with the rest: refused the same way.
+        for form in ("$", "*"):
+            r, said = answer("$RST=%s" % form)
+            if r != "error" or "error:8" not in said or ("$RST=%s is not run" % form) not in said:
+                fail("[%s] $RST=%s inside the window was not refused with error 8 and its "
+                     "name (%r)" % (tag, form, said))
+            if s.setting(30) != 800.0 or s.setting(36) != 50.0:
+                fail("[%s] a refused $RST=%s changed $30 or $36" % (tag, form))
+        bare_rst("inside the window")
+        # M102 puts the written power settings in force: behind the refused
+        # $36 write, the next cut's power is the first cut's.
+        if answer("M102")[0] != "ok":
+            fail("[%s] M102 inside the window was refused" % tag)
+        send_line(s.sock, "M3 S1000", s.log)
+        second = cut(20)
+        if abs(second - first) > 0.03:
+            fail("[%s] after the refused $36 write and an M102 the cut's FIRE fraction was %.3f, "
+                 "the first cut's %.3f" % (tag, second, first))
+        if s.disarmed_count() != 0:
+            fail("[%s] the window closed before the writes, so the case proves nothing" % tag)
+        send_line(s.sock, "M5", s.log)
+        send_line(s.sock, "M2", s.log)
+        if not wait_for(s.log, DISARMED, 3, s.sock):
+            fail("[%s] M2 did not close the window" % tag)
+        if answer("$30=900")[0] != "ok" or s.setting(30) != 900.0:
+            fail("[%s] a $30 write after the job's M2 was not taken" % tag)
+        # $RST=& and $RST=# touch no power setting: taken inside a window.
+        taken_in_window("$RST=&", 25)
+        taken_in_window("$RST=#", 30)
+        if s.setting(30) != 900.0 or s.setting(36) != 50.0:
+            fail("[%s] $RST=& or $RST=# changed $30 or $36 (%r, %r)"
+                 % (tag, s.setting(30), s.setting(36)))
+        # With no window $RST=$ is the core's: the defaults ($30=1000) come back.
+        if answer("$RST=$")[0] != "ok":
+            fail("[%s] $RST=$ with no window was refused" % tag)
+        time.sleep(1.0)                 # the reset the restore forces
+        read_avail(s.sock, s.log, 0.5)
+        if s.setting(30) != 1000.0:
+            fail("[%s] $RST=$ with no window left $30 at %r" % (tag, s.setting(30)))
+        print("PASS [%s]: power setting writes ($30, $31, $33, $35, $36, $030=, $30.0=, "
+              "$36.0005=, $30.0009=, $36x=) and $RST=$ "
+              "and $RST=* at a sync point inside the window were refused and named, and a read "
+              "of $36 answered; an M102 "
+              "behind the refused $36 write cut at the first cut's FIRE fraction (%.3f, %.3f); "
+              "$RST=& and $RST=# were taken in a window; a bare $RST got error 3 with and without "
+              "a window; with no window $30, $36 and $RST=$ were taken" % (tag, first, second))
+    finally:
+        s.close()
+
+
 def stall_past_the_grace(s, tag):
     """An armed job that cuts one move and then stops sending, M4 still
     modal, until the grace has closed its window and taken its M4."""
@@ -2207,16 +2356,31 @@ def test_stop_byte_disarms():
             fail("[stop-byte] the cut never reported Run")
         time.sleep(0.6)
         mark = s.dump_size()
+        t_mark = time.monotonic()
         disarmed = s.disarmed_count()
         s.sock.sendall(b"\x19")
-        if not wait_for_new(s.log, DISARMED, disarmed, 5, s.sock):
+        t_end = time.monotonic() + 5
+        while "".join(s.log).count(DISARMED) <= disarmed and time.monotonic() < t_end:
+            read_avail(s.sock, s.log, 0.5, until=(DISARMED,))
+        t_seen = time.monotonic()
+        if "".join(s.log).count(DISARMED) <= disarmed:
             fail("[stop-byte] the stop byte left the window open")
         wait_idle(s.sock, s.log)
         lit = s.fire_ticks(mark)
-        # What shipped between the mark and the controller reading the byte
-        # can be lit (a few ms); the stop's own deceleration is ~170 ms of
-        # FIRE ticks at this feed when it plays lit.
-        check(lit < 1000, "[stop-byte] the stop's deceleration shipped %d FIRE ticks" % lit)
+        # What shipped between the mark and the gate's fall can be lit,
+        # and so can the ship pass in flight then (the gate is sampled once
+        # per pass, 10 ms). The controller sends the disarm line after the
+        # gate falls, so the time this harness saw it bounds the first part
+        # on a busy host too; 15 ms covers the pass. The 30 ms cap keeps
+        # the judge never looser than 30 ms of ticks on a loaded host. A
+        # stop whose deceleration plays lit is ~170 ms of FIRE ticks at
+        # this feed.
+        tick = re.search(r"(\d+) Hz machine tick", s.watch.text())
+        if not tick:
+            fail("[stop-byte] the controller did not log its machine tick")
+        bound = int(int(tick.group(1)) * min(t_seen - t_mark + 0.015, 0.030))
+        check(lit < bound, "[stop-byte] the stop's deceleration shipped %d FIRE ticks (bound %d)"
+              % (lit, bound))
         check(s.latch_last() == "lock", "[stop-byte] the latch is not locked after the stop (%r)" % s.latch_last())
         armed = s.armed_count()
         send_line(s.sock, "M3 S1000", s.log)
@@ -2411,6 +2575,7 @@ def main():
                  test_an_unfired_window_survives_its_hold,
                  test_stalled_job_does_not_run_on_dark,
                  test_manual_home_closes_the_window,
+                 test_the_power_settings_wait_for_the_window,
                  test_window_does_not_outlive_its_job,
                  test_rearm_waits_for_the_engine,
                  test_resume_under_a_pause_verdict_stays_held,
