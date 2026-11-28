@@ -13,7 +13,8 @@ sender and for the machine daemon:
      M179, each once, the whole range included, and refuses every other
      form, leaving the table as it was
   2. a number nothing answers is an unsupported command where the line is
-     parsed (error:20), and so is every number outside the table
+     parsed (error:20), and so is every number outside the table; a G49
+     with a decimal (G49.1) is a value that is not an integer (error:23)
   3. an answered M-code is a barrier: sent right behind a move, it is
      named only once the planner has drained (the head at the move's
      end); the sender's line waits for its ok,
@@ -110,7 +111,13 @@ def test_unanswered(s):
     if r != "error:20":
         fail("[unanswered] M160 with nothing answered got %r" % r)
     s.sender.send("")
-    print("PASS [unanswered]: a number nothing answers is error:20 where it is parsed")
+    # A G-code number with a decimal that the parser does not define.
+    r = s.sender.send("G49.1")
+    if r != "error:23":
+        fail("[unanswered] G49.1 got %r, not error:23 (a G49 with a decimal)" % r)
+    s.sender.send("")
+    print("PASS [unanswered]: a number nothing answers is error:20 where it is parsed; "
+          "G49.1 is error:23")
 
 
 def test_answered(s):

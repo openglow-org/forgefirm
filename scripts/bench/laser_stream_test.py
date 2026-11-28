@@ -173,7 +173,9 @@ over TCP, then checks the dumps against the kernel feeder contract:
      under M3, with G1, G0 or G2 modal before each, ship no FIRE tick on
      any move of the cycle (the rapid to the hole, the moves in Z), and
      the cuts between the cycles are lit; under M4 a canned block takes
-     the same static path, so this one session proves both
+     the same static path, so this one session proves both. The bottom
+     of each G73 and G83 peck, and of G81 and G85, is a turn with no
+     dwell; G82, G89 and G86 dwell there for their P word
  The sessions of rules 30 to 35 judge their idle gaps (rule 8) and their
  end (rule 7) as well
 
@@ -1625,6 +1627,30 @@ def rule_34_go_home_dark():
               "them are lit (%s)" % (name, lit[0::2]))
 
 
+# The Z turns of the canned-m3 session (a Z step down, then the next Z
+# step up: a hole's or a peck's bottom), in order, and which of them a P
+# word dwells at. A one-step Z move to the bottom and the one back up turn
+# in about 200 ms of stream on their own; a dwell, however short, adds a
+# stop and a fresh stream's pad, about 375 ms in all. 290 ms splits them.
+PECK_TURN_CYCLE = ("G81", "G82 P0.05", "G83 peck 1", "G83 peck 2", "G73 peck 1",
+                   "G73 peck 2", "G85", "G89 P0.05", "G86 P0.05")
+PECK_TURN_DWELLS = (False, True, False, False, False, False, False, True, True)
+PECK_TURN_MAX_TICKS = int(0.29 * MACHINE_TICK_HZ)
+
+
+def z_turns(ticks):
+    """The stepless ticks between a Z step down and the Z step up after it,
+    for each such turn in the dump."""
+    turns, last = [], None
+    for i, b in enumerate(ticks):
+        if b & 0x20:
+            up = bool(b & 0x40)
+            if last is not None and up and not last[1]:
+                turns.append(i - last[0])
+            last = (i, up)
+    return turns
+
+
 def rule_35_canned_dark():
     """Rule 35: a canned cycle traverses dark. In laser mode G73, G81, G82,
     G83, G85, G86 and G89 are restricted laser motions: every move of a
@@ -1642,7 +1668,10 @@ def rule_35_canned_dark():
     and Z steps between two cuts show that a cycle ran there. Z stays
     inside the lens's envelope (its reference is 3.42 here), and the moves
     are short: what the rule judges is the level each move is planned at,
-    not its length."""
+    not its length. Each Z turn (a step down, then a step up) is a hole's
+    or a peck's bottom: G81, G85 and every G83 and G73 peck turn there
+    with no dwell, and G82, G89 and G86 dwell for their P word, which shows
+    the gauge sees a dwell as short as 50 ms."""
     cycles = [
         "G1 X56 Y50",                               # a cut: G1 modal
         "G81 X53 Y53 Z3.0 R3.5 F600", "G80",
@@ -1688,8 +1717,23 @@ def rule_35_canned_dark():
             if not any(t & 0x20 for r in runs[a + 1:b] for t in ticks[r[0]:r[1] + 1]):
                 fail("[%s] no Z step between cut %d and cut %d: no canned cycle ran there"
                      % (name, lit.index(a) + 1, lit.index(b) + 1))
+        turns = z_turns(ticks)
+        if len(turns) != len(PECK_TURN_DWELLS):
+            fail("[%s] %d Z turns (down, then up), expected %d: %s"
+                 % (name, len(turns), len(PECK_TURN_DWELLS), turns))
+        for k, (gap, dwells) in enumerate(zip(turns, PECK_TURN_DWELLS)):
+            if (gap > PECK_TURN_MAX_TICKS) != dwells:
+                fail("[%s] Z turn %d of %d (%s) waits %d ticks (%.0f ms): %s"
+                     % (name, k + 1, len(turns), PECK_TURN_CYCLE[k], gap,
+                        gap * 1e3 / MACHINE_TICK_HZ,
+                        "its P dwell did not show" if dwells else
+                        "a peck or a hole bottom that no P word asks to dwell dwelled"))
         print("PASS [%s]: seven canned cycles and the rapids between them shipped no FIRE tick "
-              "(%d moves); the six cuts between the cycles are lit" % (name, len(runs) - cuts))
+              "(%d moves); the six cuts between the cycles are lit; the bottoms of G81, "
+              "G85 and the G83 and G73 pecks turn in at most %.0f ms, the P-dwelling G82, "
+              "G89 and G86 longer (%s ms)"
+              % (name, len(runs) - cuts, PECK_TURN_MAX_TICKS * 1e3 / MACHINE_TICK_HZ,
+                 ", ".join("%.0f" % (g * 1e3 / MACHINE_TICK_HZ) for g in turns)))
 
     run_session(name, steps, conf=DENSITY_CONF_FLOORED, needs_reference=True, judge=judge)
 
