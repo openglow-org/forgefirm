@@ -379,6 +379,34 @@ class CloudSuiteTests(unittest.TestCase):
         with self.pause_waits():
             self.assertFails(cloud.pause_resume, "the pause was not dark", hooks=hooks)
 
+    def test_pause_resume_fails_on_a_crash_during_the_pause(self):
+        # forgectrl logs the crash watch's fail tier as the print stops and
+        # backs up: the test fails by that name, whatever the print does next.
+        hooks = self.pause_hooks(fixture("pause"))
+        pause = hooks["the press pauses the print"]
+
+        def crash():
+            pause()
+            with open(self.fclog, "ab") as f:
+                f.write(b"2026-08-17T09:42:01.000000+00:00 forgectrl[400] WARNING cool: "
+                        b"HEAD CRASH SIGNAL (axes x) - motion stopped, laser locked\n")
+        hooks["the press pauses the print"] = crash
+        with self.pause_waits():
+            self.assertFails(cloud.pause_resume, "the crash watch raised CRASH", hooks=hooks)
+
+    def test_pause_resume_judges_no_crash_before_its_mark(self):
+        # An earlier test's fail tier in forgectrl's log, written before this
+        # test starts: not this print's, so whatever the replay ends in, it
+        # is not that.
+        with open(self.fclog, "ab") as f:
+            f.write(b"2026-08-17T09:30:00.000000+00:00 forgectrl[400] WARNING cool: "
+                    b"HEAD CRASH SIGNAL (axes y) - motion stopped, laser locked\n")
+        with self.pause_waits():
+            try:
+                self.run_test(cloud.pause_resume, self.pause_hooks(fixture("pause")))
+            except Failed as e:
+                self.assertNotIn("the crash watch raised CRASH", str(e))
+
     @contextlib.contextmanager
     def pause_waits(self):
         """The module's log wait on the replay's steps: a settle pending

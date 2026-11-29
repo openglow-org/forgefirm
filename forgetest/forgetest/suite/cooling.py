@@ -106,7 +106,14 @@ CRASH_KEYS = ("cool_accel_x_alert", "cool_accel_y_alert", "cool_accel_abort")
 @test("cooling.fail-tier-stop", title="A fail-tier verdict ends the controller: CRASH stops motion, "
                                       "locks the laser, and the supervisor restarts the controller",
       subsystem="cooling", kind="live", mode="grbl", est_min=4,
-      covers=_COOL_COVERS + [("forgectrl", "src/super.*"), ("forgectrl", "src/lenshome.*")],
+      # the kernel's ramp age (cnc/ramp_age_ms: cnc.c, cnc_api.c and the
+      # cnc_ramp.h arithmetic, among the cnc headers): one that reads a
+      # ramp when none ran would turn this CRASH into a bump
+      covers=_COOL_COVERS + [("forgectrl", "src/super.*"),
+                             ("forgectrl", "src/lenshome.*"),
+                             ("kernel-module-glowforge", "src/cnc.c"),
+                             ("kernel-module-glowforge", "src/cnc_api.c"),
+                             ("kernel-module-glowforge", "src/cnc_*.h")],
       requires=["motion.deadman"], actions=["button"],
       steps=["Bed clear, lid closed, 40 mm of free +X travel. Nothing fires: the job is dark (S0).",
              "Press the physical button when it lights white, once. The head moves and stops on "

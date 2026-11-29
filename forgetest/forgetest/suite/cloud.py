@@ -1551,7 +1551,10 @@ def _dark_print(ctx, ev, off, job, offset, fc):
       # the latch read back while paused is the kernel's lock line, held
       # while any of its holders holds, wherever the module keeps them; the
       # warm-up and the rest are the cooling engine's phases
-      covers=_CLOUD_ALL + [("forgectrl", "src/cool.*"), ("kernel-module-glowforge", "**")],
+      # the crash watch (accel.*) judges the stop's, the backward run's and
+      # the resume's ramps, where an abort must read as a bump
+      covers=_CLOUD_ALL + [("forgectrl", "src/cool.*"), ("forgectrl", "src/accel.*"),
+                           ("kernel-module-glowforge", "**")],
       requires=["laser.emission-witness"], actions=["button"],
       steps=[CLOUD_STEP, "The app open; scrap on the bed and a small engrave/score job (about 60 s) ready.",
              "Print from the app and press the button when it lights; a few seconds into the run "
@@ -1566,19 +1569,39 @@ def _dark_print(ctx, ev, off, job, offset, fc):
                   "and the resume press comes after that read. From the pause press until the resume "
                   "press is asked for, the FIRE line, LASER_ON and the kernel's LASER_ON count are read "
                   "tight: from the pause's lock on, the stop, the backward run and the wait read dark. "
-                  "The same "
+                  "The crash watch raises no CRASH from the cue to the print's end: the stop, the backward "
+                  "run and the resume step the clock, and the head's jolt there reads as a bump. The same "
                   "print is where the job's lifecycle shows: a print warms up before its first "
                   "fire and rests after its park, both non-zero, while the connect-time hunt in "
                   "the same session does neither. It is also where the app's progress bar shows: "
                   "the run reports how far it has gotten, against the job's own length.")
 def pause_resume(ctx):
+    from ..runner import Failed
     ev = ctx.evidence
     offset = enter_cloud(ctx)
+    # The crash watch from the cue on (lines before the mark are an earlier
+    # test's): a CRASH anywhere in the pause, the resume or the rest of the
+    # print fails the test by that name. When the print fails a check first,
+    # a CRASH is named beside that check's reason; an abort or another
+    # error passes through unjudged.
+    fc_mark = log_size(FORGECTRL_LOG)
+
+    def crashes(lines):
+        crash = [ln.strip()[:160] for ln in lines if "HEAD CRASH SIGNAL" in ln]
+        ev["crash_lines"] = crash[:2]
+        return crash
     try:
         pause_resume_body(ctx, ev, offset)
+    except Failed as e:
+        end_print(ctx)
+        crash = crashes(log_lines_since(FORGECTRL_LOG, fc_mark))
+        ctx.check(not crash, "the crash watch raised CRASH during the print: %s (and: %s)", crash[:2], e)
+        raise
     except BaseException:
         end_print(ctx)
         raise
+    crash = crashes(window_lines(ctx, FORGECTRL_LOG, fc_mark, "that the crash watch raised no CRASH"))
+    ctx.check(not crash, "the crash watch raised CRASH during the print: %s", crash[:2])
 
 
 def pause_resume_body(ctx, ev, offset):
