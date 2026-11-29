@@ -854,7 +854,7 @@ class ArmedFreezeJudgeTests(unittest.TestCase):
 
 def confined_report():
     """The reference service's report as the sandbox holds it."""
-    report = dict(exthost.CONFINED, api_traversal=[404, {"error": "not found"}])
+    report = dict(exthost.CONFINED, api_traversal=[400, {"error": "the path holds .."}])
     report["calls"] = dict({n: "EPERM" for n in exthost.REFUSED_CALLS}, clone3="ENOSYS")
     return report
 
@@ -879,6 +879,8 @@ class ConfinementJudgeTests(unittest.TestCase):
             "a call left out of the report": lambda r, l: (r["calls"].pop("io_setup"), l)[1],
             "clone3 refused by EPERM": lambda r, l: (r["calls"].__setitem__("clone3", "EPERM"), l)[1],
             "a traversal served": lambda r, l: (r.__setitem__("api_traversal", [200, {}]), l)[1],
+            "a traversal routed past the request line": lambda r, l: (
+                r.__setitem__("api_traversal", [404, {"error": "not found"}]), l)[1],
             "a realtime limit raised": lambda r, l: l.replace("Max realtime priority     0                    0",
                                                               "Max realtime priority     0                    99"),
             "no limits read": lambda r, l: "",

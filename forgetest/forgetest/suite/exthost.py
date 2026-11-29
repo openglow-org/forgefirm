@@ -825,8 +825,10 @@ def confinement_why(report, limits):
     if not isinstance(report, dict):
         return "no report from the reference service"
     wrong = {k: report.get(k) for k, v in sorted(CONFINED.items()) if report.get(k) != v}
+    # A path with .. is refused at the request line (400), before any route
+    # is looked up: the API's paths hold no .. (forgeext httpreq.c).
     trav = report.get("api_traversal")
-    if not (isinstance(trav, (list, tuple)) and trav and trav[0] == 404):
+    if not (isinstance(trav, (list, tuple)) and trav and trav[0] == 400):
         wrong["api_traversal"] = trav
     calls = report.get("calls") if isinstance(report.get("calls"), dict) else {}
     want = dict({n: "EPERM" for n in REFUSED_CALLS}, clone3="ENOSYS")
