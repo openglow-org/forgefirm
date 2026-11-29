@@ -346,7 +346,15 @@ class CloudSuiteTests(unittest.TestCase):
                     self._attr("cnc/interlock_circuit", LOCKED_ILK)     # the stop's lock, read again
             return None
         self.fc.on_post = controller_stop
-        return {"Click Done here": lambda: self.append(pre, delay=0.1),
+        printed = []
+
+        def print_from_the_app():
+            # the operator's Print, once, at the first print notice the
+            # page shows (the arm notice replaces the watch notice at once)
+            if not printed:
+                printed.append(True)
+                self.append(pre, delay=0.1)
+        return {"Press Print in the Glowforge app": print_from_the_app,
                 "the press pauses the print": press_to_pause,
                 "the press resumes it": press_to_resume}
 

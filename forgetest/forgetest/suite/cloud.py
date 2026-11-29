@@ -1327,9 +1327,6 @@ def end_print(ctx, off=None):
             st, "ended" if ended else "STILL RUNNING")
 
 
-APP_PRINT_CUE = ("In the Glowforge app: scrap on the bed, lid closed, a SMALL engrave or score job "
-                 "(about 30 s) set up. Click Done here, then press Print in the app and press the "
-                 "physical button when it lights white.")
 OFFLINE_STEP = ("The machine in cloud mode under the OFFLINE service (the test starts it: no "
                 "account, no network, no job from the app; the job is a square the laser never "
                 "fires on). Nothing on the bed is needed. The client is left offline in cloud "
@@ -1557,9 +1554,10 @@ def _dark_print(ctx, ev, off, job, offset, fc):
                            ("kernel-module-glowforge", "**")],
       requires=["laser.emission-witness"], actions=["button"],
       steps=[CLOUD_STEP, "The app open; scrap on the bed and a small engrave/score job (about 60 s) ready.",
-             "Print from the app and press the button when it lights; a few seconds into the run "
-             "the test asks for a press (pause) and, once the head has stopped, another (resume); "
-             "let the job finish and confirm it in the app."],
+             "Start the test and press Print in the app as soon as the app says the machine is ready: "
+             "the test asks nothing first. The bench presses the button when it lights (with no "
+             "bench, press it yourself); a few seconds into the run the test pauses the print and, "
+             "once the head has stopped, resumes it; let the job finish and confirm it in the app."],
       description="Pressing the button during a cloud print pauses it the factory way - controlled "
                   "stop, backtrack with the laser off, print:paused - and the next press resumes "
                   "with the laser-off lead, print:resumed; the job then completes and parks. The "
@@ -1578,7 +1576,27 @@ def _dark_print(ctx, ev, off, job, offset, fc):
 def pause_resume(ctx):
     from ..runner import Failed
     ev = ctx.evidence
-    offset = enter_cloud(ctx)
+    # The operator prints the moment the app says the machine is ready, and
+    # nothing is asked first: the test watches the client's log from its own
+    # start, through a client restart and its connect-time hunt (the app is
+    # not ready until both are done), so a print started at any point after
+    # that is the print judged. No settle wait stands before it.
+    fc = ctx.forgectrl
+    st, m = fc.get("/mode")
+    ctx.check(st == 200 and isinstance(m, dict), "GET /mode -> %s", st)
+    offline_marker_off(ctx)
+    offset = log_size(GFCLOUD_LOG)
+    ctx.notice("Press Print in the Glowforge app as soon as it says the machine is ready (scrap on the "
+               "bed, lid closed, a SMALL engrave or score job of about 30 s). The test is watching from here.")
+    live = hunted = False
+    if m.get("mode") == "cloud" and m.get("controller") == "running":
+        live, _detail = session_live(m.get("pid"))
+        hunted = live and session_hunted(m.get("pid"))
+    if live and hunted:
+        ctx.log("cloud mode already up (pid %s), service session live and the machine hunted under it - "
+                "reusing it", m.get("pid"))
+    else:
+        offset = fresh_cloud_connect(ctx)
     # The crash watch from the cue on (lines before the mark are an earlier
     # test's): a CRASH anywhere in the pause, the resume or the rest of the
     # print fails the test by that name. When the print fails a check first,
@@ -1606,9 +1624,17 @@ def pause_resume(ctx):
 
 def pause_resume_body(ctx, ev, offset):
     fc_offset = log_size(FORGECTRL_LOG)
-    ctx.instruct(APP_PRINT_CUE)
-    got = wait_print_running(ctx, offset, 300)
-    ctx.check(got, "the print never reached its run within 300 s (not started, or the button not pressed)")
+    # The arm press: the bench's where it opted in, made when the print's
+    # button breathes; otherwise the operator's, asked in the same words.
+    if ctx.arm_press(text="Press Print in the Glowforge app as soon as it says the machine is ready (scrap "
+                          "on the bed, lid closed, a SMALL engrave or score job of about 30 s), and press "
+                          "the button when it lights white.", lit_timeout=600):
+        ctx.notice("Press Print in the Glowforge app as soon as it says the machine is ready (scrap on the "
+                   "bed, lid closed, a SMALL engrave or score job of about 30 s). The bench presses the "
+                   "button when it lights white, then pauses and resumes the print: hands off the button.")
+    got = wait_print_running(ctx, offset, 600)
+    ctx.clear_notice()
+    ctx.check(got, "the print never reached its run within 600 s (not started, or the button not pressed)")
     # The pause locks the latch for its stop and its backward run, and the
     # client logs "paused at" once it has unlocked it again for the resume
     # press. Read here, between the two presses, from sysfs: a relock by any
@@ -1692,7 +1718,10 @@ def pause_resume_body(ctx, ev, offset):
     # The app's progress bar, from the same print. The machine reports where
     # it has gotten to every 30 s and at every phase change, against the
     # job's own length, which it names once when the run starts.
-    declared = progress_denominator(lines)
+    # The print's own progress, from its action request on: the window opens
+    # before the connect-time hunt.
+    print_from = max((i for i, ln in enumerate(lines) if "service action request: print" in ln), default=0)
+    declared = progress_denominator(lines[print_from:])
     ev["progress_total"] = declared
     ctx.log("progress reported against %s bytes", declared)
     ctx.check(declared is not None, "the print reported no progress at all")
