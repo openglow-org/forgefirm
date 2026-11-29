@@ -72,6 +72,10 @@ NOTICE = "Manual home: position set where the head was placed"
 RELEASED = "Motors released"
 RUNNER_MARK = "runner-ran"
 RUN, HOLD = ("135", "22"), ("33", "5")     # the X and Y run and hold currents
+# How long a line that must be refused waits for its answer (refused()): a
+# shared host can keep the controller off the CPU for seconds (ctlport_test's
+# REPORT_WAIT_S), past the sender's 5 s.
+REFUSAL_WAIT_S = 20.0
 
 
 class Session:
@@ -264,10 +268,13 @@ def refused(s, line):
     """Send a line that must be refused, and return its error. The core holds
     a parser error against every g-code line that follows until an empty line
     acknowledges it (the streaming contract), so the acknowledgment is sent
-    here: the next line is then judged on its own merits."""
-    r = s.sender.send(line)
+    here: the next line is then judged on its own merits. A refusal is
+    answered at once, so the wait for it is a shared host's pause, not the
+    controller's: REFUSAL_WAIT_S. A line taken instead answers ok, and the
+    caller fails on it."""
+    r = s.sender.send(line, timeout=REFUSAL_WAIT_S)
     if r.startswith("error"):
-        if s.sender.send("") != "ok":
+        if s.sender.send("", timeout=REFUSAL_WAIT_S) != "ok":
             fail("the empty line that acknowledges %s did not get ok" % r)
         return r
     return None
