@@ -157,9 +157,9 @@ def auth(ctx):
     st, body = fc.get("/status", headers={"Sec-Fetch-Site": "same-origin", "Origin": "http://127.0.0.1"})
     ctx.check(st == 200, "same-origin literal Origin refused (%s)", st)
 
-    # the fuse view is two-factor: the token AND the physical button held.
-    # Without the token: authentication refused; with the token and nobody
-    # at the button: refused with the button message. The identity itself is
+    # the fuse view is two-factor: the token AND a press of the physical
+    # button. Without the token: authentication refused; with the token and
+    # no press: refused with the button message. The identity itself is
     # never fetched (it would land in this log).
     st, body = fc.get("/fuse-identity", auth=False)
     ev["fuse_noauth"] = st
@@ -168,7 +168,7 @@ def auth(ctx):
               "GET /fuse-identity without token -> %s %r", st, body)
     st, body = fc.get("/fuse-identity")
     ev["fuse_token_no_button"] = st
-    ctx.log("GET /fuse-identity (token, button not held) -> %s %s", st, body if isinstance(body, dict) else "")
+    ctx.log("GET /fuse-identity (token, no button press) -> %s %s", st, body if isinstance(body, dict) else "")
     msg = body.get("error", "") if isinstance(body, dict) else str(body)
     ctx.check(st == 403 and "button" in msg,
               "GET /fuse-identity with the token but no button -> %s %r (expected the two-factor refusal)",

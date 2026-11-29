@@ -88,17 +88,20 @@ SUBSTITUTES = (
     "GF_FUSE_SERIAL", "GF_GRBL_PORT", "GF_LENS_STEP_US", "GF_LOGS_EFFECTIVE",
     "GF_LOGS_ROOT", "GF_LOGS_RSYSLOG", "GF_LOGS_STAGE", "GF_PROC_STAT", "GF_PULSE_DEV",
     "GF_SWITCH_WORD_FILE", "GF_SYSFS_DIR",
-    "GF_DATA_STATE", "GF_DEV_MARKER", "GF_LED_ROOT", "GF_REBOOT_FILE", "GF_RUN_DIR", "GF_SLOT_LIST",
-    "GF_SWITCH_DEV", "GF_SYSFS_ROOT",
+    "GF_CONSENT_LINGER_S", "GF_DATA_STATE", "GF_DEV_MARKER", "GF_GRBL_RETURN_S", "GF_HTTP_IDLE_S",
+    "GF_LED_ROOT", "GF_NOHUNT_MARKER", "GF_PAUSE_DIR", "GF_PRESS_DEBOUNCE_MS", "GF_PRESS_RES_S",
+    "GF_PRESS_TIMEOUT_S", "GF_REBOOT_FILE", "GF_RELEASE_HTTP", "GF_RESET_HOLD_S", "GF_RUN_DIR",
+    "GF_RUN_END_GAP_MS", "GF_SLOT_DIR", "GF_SLOT_LIST", "GF_SWITCH_DEV", "GF_SYSFS_ROOT",
+    "GF_THREAD_FAIL_FILE", "GF_USERS_REPLAY", "GF_VERSION_FILE",
     # the GRBL controller (src/main.c ENV_OVERRIDES, TEST_HOOKS): its stream's
     # tick, depth and lead, the bench's sweep knobs
-    "GFHOME_CONF", "GFSINK_ATTR_LOG", "GFSINK_DEPTH_MS", "GFSINK_DUMP", "GFSINK_LATCH_LOG",
-    "GFSINK_LEAD_MS", "GFSINK_RATE", "GFSINK_STALL_MS", "GFSINK_WRITE_STALL_MS",
+    "GFHOME_CONF", "GFSINK_ATTR_LOG", "GFSINK_DEPTH_MS", "GFSINK_DRAIN_MS", "GFSINK_DUMP", "GFSINK_LATCH_LOG",
+    "GFSINK_LEAD_MS", "GFSINK_PROTO_STALL_MS", "GFSINK_RATE", "GFSINK_STALL_MS", "GFSINK_WRITE_STALL_MS",
     "GF_STATE_DIR", "GF_SWITCH_FILE", "GF_VERDICT_FILE",
     # the extension host (src/run.c ENV_OVERRIDES)
     "FORGEEXT_HOST_TOKEN_FILE",
     # the cloud client and the hardware library
-    "GFHOME_DEADLINE", "GFHOME_PARK_HALF_STEPS", "GFHOME_TIMEOUT_S", "REMOTE_DEBUG",
+    "REMOTE_DEBUG",
     # the acceptance tool itself (hw.py and the suite): the judge's readers
     # pointed elsewhere
     "FORGECTRL_TOKEN_FILE", "FORGECTRL_URL", "GF_IIO_ROOT", "GF_LEDS_ROOT", "GRBL_HOST", "GRBL_PORT",
@@ -115,10 +118,13 @@ SUBSTITUTES = (
 )
 # The variables a component reads that substitute nothing: what forgectrl's
 # supervisor sets for the controller it starts (the pulse device's
-# descriptor, the cooling report's secret, the sink), the acceptance
-# page's listener, and an extension package's own variables, which its
-# host sets for a service that runs under the pool accounts.
+# descriptor, the cooling report's secret, the sink), what the GRBL
+# controller sets for its homing runner (the deadline, the park, the
+# budget, the report's secret), the acceptance page's listener, and an
+# extension package's own variables, which its host sets for a service
+# that runs under the pool accounts.
 HARMLESS = ("GF_PULSE_FD", "GF_REPORT_SECRET", "GFSINK", "FORGETEST_PORT", "FORGETEST_HOST",
+            "GFHOME_DEADLINE", "GFHOME_PARK_HALF_STEPS", "GFHOME_TIMEOUT_S",
             "FFX_API", "FFX_DATA", "FFX_PKG")
 # The HARMLESS variables that pass only at the value the image gives them:
 # forgectrl's supervisor points the GRBL controller's sink at the pulse

@@ -115,7 +115,7 @@ def drill_deadman():
         wr('head/air_assist_pwm', 40)
         wr('head/measure_laser', 20)
         wr('head/uv_led', 20)
-        wr('head/z_enable', 1)
+        wr('head/z_enable', 0)                # active low: the lens driver enabled
         time.sleep(0.3)
         armed = {a: rd(a) for a in watch}
         print('pre-trip: %s' % armed)
@@ -162,7 +162,7 @@ def drill_deadman():
         print('--- head safe:')
         expect('head/measure_laser', 0)
         expect('head/uv_led', 0)
-        expect('head/z_enable', 0)
+        expect('head/z_enable', 1)                # active low: the driver disabled
         print('--- airflow and circulation left to the engine:')
         unchanged('thermal/water_pump_on')
         unchanged('thermal/exhaust_pwm')

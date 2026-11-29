@@ -266,6 +266,13 @@ class FakeKernel:
         self.stops = 0
         self.writes = []
         self.attrs = {}
+        self.lead_floor = True          # a forward lead shorter than the acceleration refused
+        self.refusal_runs = False       # a refused lead leaves the engine running
+        self.lead_runs = True           # a forward lead at 10 kHz starts its run
+        self.fire_edge = None
+        self.k40 = False                # a backward run's start pulses FIRE on the pad
+        self.fire_stuck = False         # the pad reads FIRE high at rest
+        self.edge_latched = False
 
     # -- the engine --------------------------------------------------------
     def locked(self):
@@ -275,6 +282,8 @@ class FakeKernel:
         self.run = {"t0": self.clock.t, "p0": self.processed, "dir": direction, "end": end,
                     "lead_end": lead_end, "stop_t": None}
         self.fire_restored = not self.locked()
+        if direction < 0 and self.k40:
+            self.edge_latched = True        # the start's first word carried a stale laser bit
 
     def _pos(self, t):
         r = self.run
@@ -360,6 +369,14 @@ class FakeKernel:
         elif attr == "cnc/run":
             self._start(1, len(self.data))
         elif attr == "cnc/resume":
+            if self.lead_floor and 0 < v < (424 if self.step_freq == 10000 else 1):
+                # a forward lead shorter than the acceleration at 10 kHz
+                # and 125000 Hz/s is refused, the engine left as it was
+                if self.refusal_runs:
+                    self._start(1, len(self.data), lead_end=self.processed + v)
+                raise OSError(errno.ERANGE, "lead shorter than the acceleration")
+            if v > 0 and self.step_freq == 10000 and not self.lead_runs:
+                return
             if v < 0:
                 if -v > self.max_backtrack():
                     raise OSError(errno.EPERM, "past the history the ring holds")
@@ -472,6 +489,36 @@ def unlocked_read(n):
     return pred
 
 
+class FakeFireEdge:
+    """GPIO2's edge detector on the FIRE pad over FakeKernel: the pad reads
+    the kernel's FIRE (or high with fire_stuck), and a rising edge latches
+    when the kernel's k40 run start pulses it, until a clear. edges: what
+    the drill did to it; a clear is also in the kernel's writes, in order."""
+
+    def __init__(self, k):
+        self.k, self.edges = k, []
+        k.fire_edge = self
+
+    def arm(self):
+        self.edges.append("arm")
+        return None
+
+    def fire_high(self):
+        return self.k.fire() or self.k.fire_stuck
+
+    def clear(self):
+        self.edges.append("clear")
+        self.k.writes.append(("edge", "clear"))
+        self.k.edge_latched = False
+
+    def latched(self):
+        self.edges.append("read")
+        return self.k.edge_latched
+
+    def close(self):
+        self.edges.append("close")
+
+
 class Drill(unittest.TestCase):
     """A drill run over FakeKernel: the module's sysfs, switches, clock and
     pulse device scripted (the real PulseDevice, over a fake open, close
@@ -489,7 +536,8 @@ class Drill(unittest.TestCase):
                                     (kernel.hw, "sysfs_write", k.sysfs_write),
                                     (kernel.hw, "switch_bits", k.switch_bits),
                                     (kernel, "rd_pos", k.pos), (kernel, "time", clock),
-                                    (kernel, "os", fake_os), (kernel, "fcntl", fake_fcntl)):
+                                    (kernel, "os", fake_os), (kernel, "fcntl", fake_fcntl),
+                                    (kernel, "FireEdge", lambda: FakeFireEdge(k))):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -659,6 +707,45 @@ class OpenedChainTests(Drill):
                 with self.assertRaises(kernel.Failed):
                     drill(ctx)
 
+    def test_a_lead_shorter_than_the_acceleration_must_be_refused(self):
+        # resume-lead's G at 10 kHz: a kernel that runs a 423-byte lead, one
+        # that refuses it but leaves the engine running, and one that does
+        # not run a 424-byte lead each fail the phase
+        for name, setting in (("423 runs", "lead_floor"), ("refused, left running", "refusal_runs"),
+                              ("424 does not run", "lead_runs")):
+            with self.subTest(name):
+                k = FakeKernel(chain_open=False)
+                setattr(k, setting, not getattr(k, setting))
+                ctx = self.scripted(k)
+                with self.assertRaises(kernel.Failed) as cm:
+                    kernel.resume_lead(ctx)
+                self.assertIn("G:", str(cm.exception))
+
+    def test_the_fire_pads_edge_latch_is_cleared_after_the_stop_and_read_after_the_backward_run(self):
+        k = FakeKernel()
+        ctx = self.scripted(k)
+        kernel._retrace_phase(ctx)
+        self.assertEqual(k.fire_edge.edges, ["arm", "clear", "read", "close"])
+        self.assertEqual(ctx.evidence["R"]["edge"], {"low_at_clear": True, "latched": False})
+        stop = k.writes.index(("cnc/stop", "1"))
+        clear = k.writes.index(("edge", "clear"))
+        back = next(i for i, w in enumerate(k.writes) if w[0] == "cnc/resume" and w[1].startswith("-"))
+        self.assertLess(stop, clear)
+        self.assertLess(clear, back)
+
+    def test_a_backward_run_that_pulses_fire_on_the_pad_fails_r(self):
+        # the run start's stale laser bit (a pulse no sysfs sample sees), and
+        # a pad that reads FIRE high when its latch is cleared
+        for setting in ("k40", "fire_stuck"):
+            with self.subTest(setting):
+                k = FakeKernel()
+                setattr(k, setting, True)
+                ctx = self.scripted(k)
+                with self.assertRaises(kernel.Failed):
+                    kernel._retrace_phase(ctx)
+                self.assertTrue(k.locked())
+
+
     def test_the_final_close_at_idle_must_relock_by_itself(self):
         k = FakeKernel()
         ctx = self.scripted(k)
@@ -736,6 +823,38 @@ class LockedDrillTests(Drill):
             self.assertIn(w, k.writes)
 
 
+class FakeRegs(bytearray):
+    """GPIO2's register page as FireEdge maps it."""
+
+    def word(self, off):
+        return int.from_bytes(self[off:off + 4], "little")
+
+    def put(self, off, value):
+        self[off:off + 4] = value.to_bytes(4, "little")
+
+
+class FireEdgeTests(unittest.TestCase):
+    def test_the_edge_detector_is_set_on_pin_30_and_put_back_as_found(self):
+        regs = FakeRegs(4096)
+        regs.put(kernel.GPIO_ICR2, 0x15555555)       # every pin of 16-31 at "high level"
+        regs.put(kernel.GPIO_EDGE_SEL, 0xffffffff)
+        fe = kernel.FireEdge(regs)
+        self.assertIsNone(fe.arm())
+        self.assertEqual(regs.word(kernel.GPIO_ICR2), 0x25555555)   # pin 30's field, bits 29:28, rising
+        self.assertEqual(regs.word(kernel.GPIO_EDGE_SEL), 0xbfffffff)
+        fe.close()
+        self.assertEqual(regs.word(kernel.GPIO_ICR2), 0x15555555)
+        self.assertEqual(regs.word(kernel.GPIO_EDGE_SEL), 0xffffffff)
+        self.assertEqual(regs.word(kernel.GPIO_ISR), 1 << 30)       # the write that clears its latch
+        # an interrupt enabled on the pin: refused, nothing written
+        regs = FakeRegs(4096)
+        regs.put(kernel.GPIO_IMR, 1 << 30)
+        regs.put(kernel.GPIO_ICR2, 0x15555555)
+        fe = kernel.FireEdge(regs)
+        self.assertIsNotNone(fe.arm())
+        self.assertEqual(regs.word(kernel.GPIO_ICR2), 0x15555555)
+
+
 class RunJudgeTests(unittest.TestCase):
     def test_the_backtrack_tail_is_the_kernels(self):
         self.assertEqual(kernel.backtrack_tail(10000, 125000), 1323)
@@ -766,12 +885,17 @@ class RunJudgeTests(unittest.TestCase):
     def test_a_backward_run_over_fire_bytes_unlocked_must_stay_dark(self):
         dark = [(0.001, "0", "0"), (0.2, "0", "0")]
         args = dict(started="running", samples=dark, end_state="idle", played=10461, back=5000, at_end=5000,
-                    tail=1323)
+                    tail=1323, edge={"low_at_clear": True, "latched": False})
         self.assertIsNone(kernel.retrace_why(**args))
         for name, change in (("FIRE driven", {"samples": dark + [(0.3, "1", "0")]}),
                              ("never ran", {"started": None}),
                              ("nothing sampled", {"samples": []}),
-                             ("short of the waypoint", {"at_end": 9000})):
+                             ("short of the waypoint", {"at_end": 9000}),
+                             ("a rising edge latched on the FIRE pad", {"edge": {"low_at_clear": True,
+                                                                                  "latched": True}}),
+                             ("FIRE high when the latch was cleared", {"edge": {"low_at_clear": False,
+                                                                                 "latched": False}}),
+                             ("the edge detector not read", {"edge": None})):
             with self.subTest(name):
                 self.assertIsNotNone(kernel.retrace_why(**dict(args, **change)))
 

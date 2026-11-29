@@ -102,7 +102,8 @@ def apply_refused_at_the_gate(ctx, target, result, lines):
                   "signature, and the forgectrl log records the job's start and that refusal and "
                   "no fwup. The archive carries no task an apply runs (its one task is `complete`, "
                   "and an apply asks fwup for upgrade.<slot>), so an apply that got past its gates "
-                  "would still write nothing: the drill never writes a slot. The test starts only "
+                  "would still write nothing: the drill never writes a slot. An upload already "
+                  "staged is moved aside for the apply and put back as found. The test starts only "
                   "with such a slot to name.")
 def slots_and_signature(ctx):
     fc = ctx.forgectrl
@@ -147,6 +148,7 @@ def slots_and_signature(ctx):
     # apply past every gate would write the slot.
     work = tempfile.mkdtemp(prefix="forgetest-fw-")
     staged = STAGED_UPLOAD
+    found = staged + ".found"
     try:
         with open(os.path.join(work, "note.txt"), "w") as f:
             f.write("forgetest foreign-signature drill\n")
@@ -177,6 +179,11 @@ def slots_and_signature(ctx):
         ctx.check(target is not None, "no firmware slot is free for the apply (each is booted or the next "
                   "boot): %s", slots)
         ev["target"] = target
+        # An upload already staged is the owner's: moved aside beside it for
+        # the drill (one rename on the same file system) and put back after.
+        if os.path.exists(staged):
+            os.replace(staged, found)
+            ev["upload_found"] = True
         shutil.copyfile(signed, staged)
         log_from = hw.log_size(FORGECTRL_LOG)
         st, body = fc.post("/update/apply", params={"slot": target, "file": "upload"})
@@ -208,7 +215,10 @@ def slots_and_signature(ctx):
         apply_refused_at_the_gate(ctx, target, result, lines)
     finally:
         try:
-            os.unlink(staged)
+            if os.path.exists(found):
+                os.replace(found, staged)
+            else:
+                os.unlink(staged)
         except OSError:
             pass
         shutil.rmtree(work, ignore_errors=True)

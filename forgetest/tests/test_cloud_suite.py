@@ -524,6 +524,21 @@ class CloudSuiteTests(unittest.TestCase):
         cloud.end_print(ctx)
         self.assertEqual([p for p, _ in self.fc.posts], ["/controller/stop", "/controller/stop"])
 
+    def test_a_print_left_running_is_locked_before_its_stop_is_asked_for(self):
+        # The app's print whose stop forgectrl refuses: the latch lock, a
+        # sysfs write, comes first and needs no answer from the daemon.
+        ctx = Context(Run("test", "cloud.x", "cloud.x"), None, helpers.make_test("cloud.x", []))
+        self._attr("cnc/interlock_circuit", "37")                             # the print's latch, unlocked
+        latch = self.sysfs + "cnc/laser_latch"
+        at_stop = []
+
+        def refuse(path, form):
+            at_stop.append(open(latch).read().strip() if os.path.exists(latch) else None)
+            return 401, {"error": "unauthorized"}
+        self.fc.on_post = refuse
+        cloud.end_print(ctx)
+        self.assertEqual(at_stop, ["1"])
+
     def test_dark_print_fails_when_the_latch_is_locked_at_the_button(self):
         # The press is asked for with the lock still held (setUp's state):
         # the hardware would not count it.
@@ -722,7 +737,9 @@ class ArmedFreezeJudgeTests(unittest.TestCase):
             "enter_offline": lambda ctx: 0, "offline_job": lambda ctx, name, seconds=30: "job",
             "Offline": FakeOffline, "dark_print_body": print_ends, "offline_cleanup": lambda ctx: None,
             "_put_back": lambda *a: None,
+            "_confinement": lambda pid: (self.report, CONFINED_LIMITS),
         }
+        self.report = confined_report()
         for name, value in machine.items():
             p = mock.patch.object(exthost, name, value)
             p.start()
@@ -792,6 +809,50 @@ class ArmedFreezeJudgeTests(unittest.TestCase):
         with self.assertRaises(Failed) as cm:
             self.judge()
         self.assertIn("the kernel never read running", str(cm.exception))
+
+    def test_a_service_that_reaches_past_its_sandbox_fails(self):
+        self.report["calls"]["memfd_create"] = "taken"
+        with self.assertRaises(Failed):
+            self.judge()
+
+
+def confined_report():
+    """The reference service's report as the sandbox holds it."""
+    report = dict(exthost.CONFINED, api_traversal=[404, {"error": "not found"}])
+    report["calls"] = dict({n: "EPERM" for n in exthost.REFUSED_CALLS}, clone3="ENOSYS")
+    return report
+
+
+CONFINED_LIMITS = ("Limit                     Soft Limit           Hard Limit           Units     \n"
+                   "Max open files            1024                 4096                 files     \n"
+                   "Max nice priority         0                    0                    \n"
+                   "Max realtime priority     0                    0                    \n")
+
+
+class ConfinementJudgeTests(unittest.TestCase):
+    """exthost.armed-freeze's judgment of the reference service's own look at
+    its confinement: a pass on the sandbox's answers, and each kind of reach
+    past it a fail."""
+
+    def test_the_sandboxs_answers_pass_and_each_reach_past_them_fails(self):
+        self.assertIsNone(exthost.confinement_why(confined_report(), CONFINED_LIMITS))
+        cases = {
+            "a write the sandbox let through": lambda r, l: (r.__setitem__("write_tmp", "ok"), l)[1],
+            "the pulse device reachable": lambda r, l: (r.__setitem__("pulse_device", "EACCES"), l)[1],
+            "a call the filter let through": lambda r, l: (r["calls"].__setitem__("clone_10000000", "EINVAL"), l)[1],
+            "a call left out of the report": lambda r, l: (r["calls"].pop("io_setup"), l)[1],
+            "clone3 refused by EPERM": lambda r, l: (r["calls"].__setitem__("clone3", "EPERM"), l)[1],
+            "a traversal served": lambda r, l: (r.__setitem__("api_traversal", [200, {}]), l)[1],
+            "a realtime limit raised": lambda r, l: l.replace("Max realtime priority     0                    0",
+                                                              "Max realtime priority     0                    99"),
+            "no limits read": lambda r, l: "",
+            "no report": None,
+        }
+        for name, spoil in cases.items():
+            with self.subTest(name):
+                report = confined_report()
+                limits = spoil(report, CONFINED_LIMITS) if spoil else CONFINED_LIMITS
+                self.assertIsNotNone(exthost.confinement_why(None if spoil is None else report, limits))
 
 
 class DarkJobTests(unittest.TestCase):

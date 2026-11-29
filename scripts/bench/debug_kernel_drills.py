@@ -4,7 +4,7 @@
 # https://community.openglow.org
 # SPDX-License-Identifier:    MIT
 """Debug-kernel drills: lock correctness across glowforge.ko load/unload
-and a forced -EPROBE_DEFER unwind.
+and a remove and re-probe under the 40 V regulator's unbind and bind.
 
 Runs only on the debug-kernel image (kas/forgefirm-glowforge-debug.yml),
 which carries CONFIG_DEBUG_MUTEXES and lockdep. Both drills cycle the
@@ -20,10 +20,11 @@ three runs, and never start or stop forgectrl themselves.
            while another thread reads cnc/state, cnc/position, cnc/faults
            and head/hall_sensor in a tight loop the whole time, and read
            dmesg for any lockdep/mutex splat or oops.
-  drill B  unbind the cnc device, unbind the 40 V regulator it needs so
-           the re-bind probe returns -EPROBE_DEFER and unwinds, read
-           dmesg for a clean unwind, then restore the regulator so the
-           deferred probe completes.
+  drill B  unbind the 40 V regulator the cnc device needs: its unbind
+           reaches the stepper driver's remove (the driver has no bind
+           or unbind files of its own), a rail-off over whatever state
+           the machine is in; then bind the regulator again so the cnc
+           probe completes, and read dmesg for a clean remove and probe.
 
 PASS = both drills leave dmesg free of BUG/WARNING/lockdep/"held lock"
 and the module bound and idle (or disabled, the rail off until
@@ -181,7 +182,7 @@ def drill_load_unload():
 
 def regulator_provider():
     # The 40 V regulator the cnc probe holds exclusively; unbinding its
-    # provider makes the re-bind probe defer. Resolve from the cnc node's
+    # provider removes the cnc device. Resolve from the cnc node's
     # 40v-supply phandle if present, else the known fixed regulator name.
     drivers = (glob.glob('/sys/bus/platform/drivers/*regulator*') +
                glob.glob('/sys/bus/platform/drivers/reg-fixed*'))
@@ -194,24 +195,23 @@ def regulator_provider():
     return None, None
 
 
-def drill_forced_defer():
-    print('== drill B: forced -EPROBE_DEFER unwind')
+def drill_supplier_unbind():
+    print('== drill B: remove and re-probe under the regulator unbind')
     rdrv, rdev = regulator_provider()
     if not rdev:
         print('  SKIP: could not resolve the 40 V regulator provider to unbind '
               '(inspect /sys/bus/platform/drivers/*regulator*); drill A stands.')
         return None
     m = mark('B')
-    # Take cnc down, remove the resource, bring cnc back -> probe defers.
-    sh('echo cnc > %s/unbind' % CNC_DRV, check=True)
-    time.sleep(1)
+    # The stepper driver has no bind or unbind files of its own: the
+    # regulator's unbind reaches its remove, a rail-off over whatever state
+    # the machine is in (hence the idle machine and the stopped services
+    # this drill requires), and the cnc device waits for its supplier.
     sh('echo %s > /sys/bus/platform/drivers/%s/unbind' % (rdev, rdrv), check=True)
-    time.sleep(1)
-    sh('echo cnc > %s/bind' % CNC_DRV)   # returns -EPROBE_DEFER, unwinds
     time.sleep(2)
-    deferred = 'cnc' not in os.listdir(CNC_DRV)
-    print('  cnc probe deferred (not bound after the resource was removed): %s' % deferred)
-    # Restore the resource -> the deferred probe retries and completes.
+    unbound = 'cnc' not in os.listdir(CNC_DRV)
+    print('  cnc unbound with its supplier gone: %s' % unbound)
+    # The supplier back: the cnc probe runs again and completes.
     sh('echo %s > /sys/bus/platform/drivers/%s/bind' % (rdev, rdrv), check=True)
     time.sleep(3)
     bound = 'cnc' in os.listdir(CNC_DRV)
@@ -224,14 +224,14 @@ def drill_forced_defer():
         pass
     print('  cnc bound after restore: %s; cnc/state=%r' % (bound, state))
     if found:
-        print('  FAIL: %d lock splat(s) on the unwind:' % len(found))
+        print('  FAIL: %d lock splat(s) on the remove or the probe:' % len(found))
         for ln in found[:8]:
             print('   ', ln)
         return False
-    if not (deferred and bound and state in ('idle', 'disabled')):
-        print('  FAIL: defer=%s bound=%s state=%r' % (deferred, bound, state))
+    if not (unbound and bound and state in ('idle', 'disabled')):
+        print('  FAIL: unbound=%s bound=%s state=%r' % (unbound, bound, state))
         return False
-    print('  PASS: probe deferred and unwound clean, then completed on restore')
+    print('  PASS: removed with its supplier and probed again on its return, clean')
     return True
 
 
@@ -241,8 +241,8 @@ def main():
     require_idle()
     a = drill_load_unload()
     require_idle()
-    b = drill_forced_defer()
-    print('== summary: load/unload %s, forced-defer %s'
+    b = drill_supplier_unbind()
+    print('== summary: load/unload %s, supplier unbind %s'
           % ('PASS' if a else 'FAIL',
              'PASS' if b else ('SKIP' if b is None else 'FAIL')))
     sys.exit(0 if a and b is not False else 1)

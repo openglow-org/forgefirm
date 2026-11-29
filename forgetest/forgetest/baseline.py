@@ -169,8 +169,14 @@ UNPRESERVED_SETTINGS = ("controller_mode",)
 # takes down (one start), so it is left in place once the start is
 # accepted and removed only when the start never happened. The service
 # keeps the head position it has; a test that homes or prints under the
-# service starts its own client with the hunt.
+# service starts its own client with the hunt. A switch into cloud mode
+# from GRBL mode always hunts: forgectrl takes the marker down at that
+# switch, so the baseline writes none for it and waits the hunt out.
 NOHUNT_MARKER = os.environ.get("FORGETEST_NOHUNT_MARKER", "/run/gfcloud-nohunt")
+# The cloud client's log, where a hunt's end is its own line
+# ('hunt [id]: finished with event ...'), and the bound on that hunt.
+GFCLOUD_LOG = "/data/log/forgefirm/gfcloud/gfcloud.log"
+HUNT_S = 180
 
 # The offline service: gfcloud's one-start offline marker and the socket
 # the service listens on while it runs. A takeover that finds it running
@@ -637,6 +643,31 @@ class Baseline:
         except OSError:
             pass
 
+    @staticmethod
+    def hunt_mark():
+        """Where the cloud client's log ends now: a hunt's end is looked
+        for after it."""
+        try:
+            return os.path.getsize(GFCLOUD_LOG)
+        except OSError:
+            return 0
+
+    def await_hunt(self, mark):
+        """The hunt a switch into cloud mode from GRBL mode starts, waited
+        out (its own end line in the client's log after mark), so nothing
+        after the switch reads a head the hunt is still moving. A hunt
+        that does not end within HUNT_S is said in the log."""
+        def ended():
+            text = hw.log_window(GFCLOUD_LOG, mark) or ""
+            return any("hunt [" in ln and "finished with event" in ln for ln in text.splitlines())
+        w = self._wait("hunt", ended, HUNT_S)
+        if w is None:
+            self.log("WARNING - the cloud client's hunt after the switch from GRBL mode did not end "
+                     "within %d s" % HUNT_S)
+        else:
+            self.log("cloud: the hunt after the switch from GRBL mode ended after %.0f s" % w)
+        return w
+
     # -- the mode a test needs -------------------------------------------
     def switch_mode(self, want, timeout=SETTLE_S):
         """Put the machine in controller mode `want` through the supervisor
@@ -672,15 +703,24 @@ class Baseline:
         # runner stops the run on a finding here, switch_found).
         self.switch_found = []
         self._latch_before("a mode switch", self.switch_found)
-        self.nohunt_on(want)
+        # A cloud client started in cloud mode comes up without the hunt; a
+        # switch from GRBL mode hunts whatever the marker says.
+        found = mode.get("mode")
+        hunts = want == "cloud" and found != "cloud"
+        if not hunts:
+            self.nohunt_on(want)
+        mark = self.hunt_mark()
         st, body = self.fc_post("/mode", data={"controller": want})
         if st != 200:
-            self.nohunt_off()
+            if not hunts:
+                self.nohunt_off()
             return False, "POST /mode controller=%s -> %s %s" % (want, st, body)
         mode = self.wait_settled(timeout=timeout) or {}
         self.mode = mode.get("mode")
         if mode.get("mode") != want or mode.get("controller") != "running":
             return False, "%s mode did not come up: %s" % (want, mode)
+        if hunts:
+            self.await_hunt(mark)
         if want == "grbl":
             # the probe connects to the Grbl port, which ends another
             # sender's window (the controller relocks): read first
@@ -776,8 +816,13 @@ class Baseline:
         return left
 
     def _wait(self, what, pred, timeout):
+        """Seconds until pred holds, or None at the timeout or an Abort.
+        pred is read at least once, an Abort already set included: a
+        window that has closed is never named for want of a read."""
         t0 = time.monotonic()
-        while time.monotonic() - t0 < timeout and not self.abort():
+        read = False
+        while not read or (time.monotonic() - t0 < timeout and not self.abort()):
+            read = True
             if pred():
                 return time.monotonic() - t0
             time.sleep(1.0)
@@ -1070,15 +1115,17 @@ class Baseline:
         # declaring it is handed back through the switch.
         want = (captured or {}).get("mode") or mode.get("mode") or "grbl"
         if mode.get("mode") != want:
+            # a switch into cloud mode from another mode hunts (forgectrl
+            # takes any no-hunt marker down), and the hunt is waited out
             self._latch_before("a mode change")
-            self.nohunt_on(want)
+            mark = self.hunt_mark()
             st, body = self.fc_post("/mode", data={"controller": want})
-            if st != 200:
-                self.nohunt_off()
             mode = self.wait_settled() or mode
             self.mode = mode.get("mode")
             left.append(Leftover("mode", mode.get("mode"), want,
                                  "restored" if mode.get("mode") == want else "failed: %s %s" % (st, body)))
+            if want == "cloud" and st == 200 and mode.get("mode") == "cloud":
+                self.await_hunt(mark)
         if mode.get("controller") == "motion-fault":
             self._latch_before("a controller start")
             self.nohunt_on(want)

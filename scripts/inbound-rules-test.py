@@ -219,6 +219,17 @@ def main():
         reader = threading.Thread(target=lambda: lines.extend(iter(mon.stdout.readline, "")), daemon=True)
         reader.start()
         try:
+            # The monitor prints nothing when it has joined the event group,
+            # and an event committed before that is lost: a probe table is
+            # added and deleted until the monitor shows it, so every mark
+            # after it is seen.
+            ready, deadline = False, time.time() + 10
+            while not ready and time.time() < deadline:
+                nft("add", "table", "ip6", "testready")
+                nft("delete", "table", "ip6", "testready")
+                ready = until(lambda: any("add table ip6 testready" in ln for ln in lines), 0.5)
+            if not ready:
+                return None
             nft("add", "table", "ip6", "testmark")
             until(lambda: any("add table ip6 testmark" in ln for ln in lines))
             action()
@@ -285,7 +296,7 @@ def main():
     # The flush and the add are one transaction: a set written apart would
     # be empty between the two, and an on-link SYN in that window dropped.
     n = generations(lambda: script("render"))
-    check(n == 1, "a pass over a filled set commits one transaction: %d", n)
+    check(n == 1, "a pass over a filled set commits one transaction: %s", n)
 
     print("a new connection from off the link is dropped, and nothing else")
     for src, dst, what in sources:
@@ -354,8 +365,13 @@ def main():
         p = script("status")
         check(p.returncode == 0 and "watcher: running" in p.stdout, "status -> %d %s", p.returncode,
               p.stdout.strip())
+        first = watchers()
         p = script("start", FF_INBOUND_INTERVAL="0.2")
-        check(p.returncode == 0 and len(watchers()) == 1, "a second start leaves one watcher: %s", watchers())
+        check(p.returncode == 0, "a second start -> %d %s", p.returncode, (p.stdout + p.stderr).strip()[:300])
+        # The start returns once the old watcher is signaled and the new one
+        # is forked: the old one's exit and the new one's exec come after.
+        check(until(lambda: (lambda w: len(w) == 1 and w != first)(watchers())),
+              "a second start leaves one watcher, a new one: %s (the first: %s)", watchers(), first)
         # the start loaded the file again, which empties the set until the
         # new watcher's first pass
         check(until(lambda: onlink() == {"2001:db8:1::/64"}), "and that watcher fills the set: %s", onlink())

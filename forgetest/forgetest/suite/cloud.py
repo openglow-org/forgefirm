@@ -26,7 +26,7 @@ from ..baseline import read_position, read_program_total
 # python3-gfhardware. The one real print keeps the coarse maps: it is
 # the integration and the floor the coverage lint needs, so whatever
 # the finer maps leave out still re-requires it.
-_SUPERVISOR = [("forgectrl", "src/super.c"), ("forgectrl", "src/main.c")]
+_SUPERVISOR = [("forgectrl", "src/super.c"), ("forgectrl", "src/main.c"), ("forgectrl", "src/lenshome.*")]
 _CLOUD_ALL = [("forgefirm-app", "**"), ("python3-gfhardware", "**"), ("python3-gfutilities", "**")] + _SUPERVISOR
 
 # The cloud client's common ground: its entry, the machine glue, the
@@ -595,10 +595,8 @@ def wait_log(ctx, offset, needles, timeout, poll=0.5):
 
 # What the client logs when it turns a print away before the button wait
 # (machine._safe_to_move): the lid or the interlock, a machine that is not
-# idle, the coolant above the start ceiling of its own configuration
-# (THERMAL.max_start_temp), a coolant sensor that reads nothing.
-REFUSED_BEFORE_THE_BUTTON = ("unsafe to move", "machine is not idle", "machine temp is too high",
-                             "coolant sensor reads invalid")
+# idle, a coolant sensor that reads nothing.
+REFUSED_BEFORE_THE_BUTTON = ("unsafe to move", "machine is not idle", "coolant sensor reads invalid")
 
 
 def wait_button_wait(ctx, offset, timeout, also=()):
@@ -801,8 +799,9 @@ def fresh_cloud_connect(ctx, hunt=True):
     controller is restarted through the supervisor's stop/start lever; in
     GRBL mode the mode is switched (and the change declared - the machine
     stays in cloud mode). Its connect-time hunt follows unless hunt is
-    False (the no-hunt marker, for a start where the service already
-    knows the head). Returns the log offset from before the connect, so
+    False (the no-hunt marker, for a restart in cloud mode where the
+    service already knows the head; a switch from GRBL mode hunts
+    whatever the marker says). Returns the log offset from before the connect, so
     the caller sees the whole session."""
     fc = ctx.forgectrl
     st, m = fc.get("/mode")
@@ -899,7 +898,8 @@ def offline_marker_off(ctx):
 def restart_client(ctx, marker=None, who="", hunt=True):
     """The cloud client started fresh - restarted in cloud mode, switched to
     from GRBL mode (the change declared) - under `marker` if one is given,
-    and under the no-hunt marker when hunt is False. A marker stays in
+    and under the no-hunt marker when hunt is False (honored for a restart
+    in cloud mode; a switch from GRBL mode hunts). A marker stays in
     place until the client has read it (the client takes it down; the
     caller waits for the client's own line and takes it down as well if
     the start failed - the supervisor reports the client running seconds
@@ -1297,10 +1297,17 @@ def end_print(ctx, off=None):
     during a pause resumes the print. The app's print, or one the cancel did
     not end, ends with the controller's stop, and the controller is left
     stopped: the hand-back starts it again without the service's hunt. Then
-    the relock and the end of motion are waited for, bounded."""
+    the relock and the end of motion are waited for, bounded. The latch is
+    locked first, a sysfs write that needs no forgectrl: whatever the
+    cancel or the stop then meets (a refusal, a daemon that is down or does
+    not answer), nothing waits under fire."""
     fc = ctx.forgectrl
     if not job_alive(fc):
         return
+    try:
+        hw.sysfs_write("cnc/laser_latch", "1")
+    except OSError as e:
+        ctx.log("the latch lock before ending the print failed: %s", e)
     action = getattr(off, "current", None)
     if action is not None:
         try:
@@ -1344,6 +1351,12 @@ RESUME_REFUSED = "resume refused"
 # A button press during a print is seen through the run loop's own line;
 # the judgment of what it did (check_pause_resume) follows the wait.
 PRESS_TIMEOUT_S = 90
+# The resume press: a print paused longer than laser_disarm_s (60 s by
+# default) is locked and disarmed, and a press after that re-arms it and
+# resumes nothing. The wait ends inside that grace, so a late press is the
+# act's own timeout, not a missing resume.
+RESUME_PRESS_S = 55
+RESUME_PRESS_CUE = "Press within a minute: after that the print locks and needs two presses."
 # A pause's stop and backward run, from the press to "paused at".
 PAUSE_SETTLE_S = 30
 CLOUD_STEP = ("Cloud credentials configured; the machine in cloud mode (the test switches once from "
@@ -1603,9 +1616,9 @@ def pause_resume_body(ctx, ev, offset):
             dark or "dark from the lock on")
     ctx.check(dark is None, "the pause was not dark: %s", dark)
     ctx.act("button", "press", text="The print is paused (the head backed up a few millimeters): "
-            "the press resumes it.",
+            "the press resumes it. " + RESUME_PRESS_CUE,
             until=lambda: log_has(offset, RESUME_LINES[0]) or log_has(offset, RESUME_REFUSED),
-            timeout=PRESS_TIMEOUT_S, fail=False)
+            timeout=RESUME_PRESS_S, fail=False)
     got = wait_log(ctx, offset, list(PAUSE_LINES + RESUME_LINES), 10)
     ev["log"] = {k: bool(v) for k, v in got.items()}
     check_pause_resume(ctx, got, offset)
@@ -1775,15 +1788,19 @@ def oversize_stream_body(ctx, ev, off, job, offset, before):
     ctx.act("button", "press", text="The press pauses the live-fed print.",
             until=lambda: log_has(offset, PAUSE_LINES[0]), timeout=PRESS_TIMEOUT_S, fail=False,
             press="pause")
+    # The resume press comes once the pause has settled: a press inside the
+    # pause's lock window is discarded by design.
+    paused = wait_log(ctx, offset, [PAUSE_LINES[1]], PAUSE_SETTLE_S)[PAUSE_LINES[1]]
+    ctx.check(paused, "the live-fed pause did not settle within %d s (no 'paused at')", PAUSE_SETTLE_S)
     ctx.act("button", "press", text="The print is paused (the head backed up a few millimeters): "
-            "the press resumes it.",
+            "the press resumes it. " + RESUME_PRESS_CUE,
             until=lambda: log_has(offset, RESUME_LINES[0]) or log_has(offset, RESUME_REFUSED),
-            timeout=PRESS_TIMEOUT_S, fail=False)
+            timeout=RESUME_PRESS_S, fail=False)
     got = wait_log(ctx, offset, list(PAUSE_LINES + RESUME_LINES), 10)
     ev["pause_log"] = {k: bool(v) for k, v in got.items()}
     check_pause_resume(ctx, got, offset, what="the live-fed run")
     backtracked = [ln for ln in window_lines(ctx, GFCLOUD_LOG, offset, "that the live-fed pause could back up")
-                   if "backtrack refused" in ln]
+                   if "backtrack of" in ln and "refused" in ln]
     ev["backtrack_refused_lines"] = backtracked[:2]
     ctx.check(not backtracked, "the live-fed pause could not back up (%s)", backtracked[:1])
     ctx.check(hw.sysfs_int("cnc/underruns", 0) == before,

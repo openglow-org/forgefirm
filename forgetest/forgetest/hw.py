@@ -581,8 +581,10 @@ def log_window(path, offset):
 
 # --------------------------------------------------------------- init.d
 
-def initd(service, action, timeout=60):
-    """Run /etc/init.d/<service> <action>; returns (rc, output)."""
+def initd(service, action, timeout=120):
+    """Run /etc/init.d/<service> <action>; returns (rc, output). The
+    default bound holds forgectrl's stop: its wait for the daemon, then its
+    kill."""
     base = os.environ.get("FORGETEST_INITD") or "/etc/init.d"
     script = os.path.join(base, service)
     try:

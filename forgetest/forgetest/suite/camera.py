@@ -100,14 +100,11 @@ _CAM_COVERS = [("forgectrl", "src/cam.*"), ("forgectrl", "src/camhealth.*"), ("f
                ("forgectrl", "src/debayer.*"), ("forgectrl", "src/vpu_jpeg.*"),
                ("forgectrl", "src/vpu_h264.*"), ("forgectrl", "src/mp4mux.*"),
                ("forgectrl", "src/gpu_debayer.*"), ("forgectrl", "src/ipu_copy.*"),
-               ("forgectrl", "src/main.c"),
-               ("python3-gfhardware", "gfhardware/src/**"), ("python3-gfhardware", "gfhardware/cam*")]
+               ("forgectrl", "src/main.c")]
 
-# The privacy gate spans the camera path and the lid read it depends on,
-# in both processes that can reach a sensor.
-_PRIVACY_COVERS = _CAM_COVERS + [("forgectrl", "src/status.*"),
-                                 ("python3-gfhardware", "gfhardware/switches.py"),
-                                 ("forgefirm-app", "forgefirm-app/ffmachine.py")]
+# The privacy gate spans forgectrl's camera path and the lid read it
+# depends on: the one capture path the cloud clients have.
+_PRIVACY_COVERS = _CAM_COVERS + [("forgectrl", "src/status.*")]
 
 # The sensors the machine ships with, and the geometry each one implies.
 # A machine reports exactly one of these; anything else means the sensor

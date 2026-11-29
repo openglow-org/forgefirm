@@ -10,6 +10,7 @@ is set; and the check driver itself against the fake daemon: a start, the
 run polled to its end with no question asked, the result taken, the
 record read at version 1, the settings read as before or put back as
 found, and the controller started again on a lens window put back."""
+import contextlib
 import os
 import sys
 import unittest
@@ -41,8 +42,10 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(self.reg[tid].kind, "auto", tid)
 
     def test_no_check_asks_the_operator_to_prepare_anything(self):
+        # But the motion check, whose jogs start from the head's home: it
+        # takes the burns' precheck (a manual home's reference).
         for tid in IDS:
-            if tid not in COUNTED:
+            if tid not in COUNTED and tid != "setup.check-motion":
                 self.assertIsNone(getattr(self.reg[tid], "precheck", None), tid)
 
     def test_the_intake_count_must_be_set_before_a_check_puts_it_back(self):
@@ -461,17 +464,26 @@ class ScriptedCheckTests(unittest.TestCase):
     PROBE = "MOTION OK - head accel p2p x=%d y=%d (moving>=800 dead<=250)"
 
     def setUp(self):
-        from forgetest.suite import setup_dark
+        from forgetest.suite import setup_dark, setup_burns
         p = mock.patch.object(setup_dark, "POLL_S", 0.01)
         p.start()
+        self.addCleanup(p.stop)
+        # The head's place before the check is the burns' own judge, tested
+        # with them.
+        p = mock.patch.object(setup_burns, "head_at_home")
+        self.home_judge = p.start()
         self.addCleanup(p.stop)
         self.fake = helpers.FakeForgectrl().start()
         self.addCleanup(self.fake.stop)
         self.fake.state["mode"]["local"] = False
         self.result = None
         self.wid = None
+        self.prompts = []                       # asked one per poll, before the end
 
         def on_get(path, q):
+            if path == "/wiz/dark" and self.prompts:
+                return 200, {"id": self.wid, "running": True, "phase": "asking", "log": [],
+                             "prompt": self.prompts.pop(0), "result": None, "error": ""}
             if path == "/wiz/dark":
                 return 200, {"id": self.wid, "running": False, "phase": "done", "log": [], "prompt": None,
                              "result": self.result, "error": ""}
@@ -504,6 +516,51 @@ class ScriptedCheckTests(unittest.TestCase):
         with self.assertRaises(Failed) as cm:
             self.run_check("setup.check-motion")
         self.assertIn("under the moving threshold", str(cm.exception))
+        # Each jog's own witness is judged too: one the accelerometer did not
+        # see fails the check, whatever the probe read.
+        self.result = self.motion_result(4157, 1338)
+        self.result["moves"]["-Y"]["witnessed"] = False
+        with self.assertRaises(Failed) as cm:
+            self.run_check("setup.check-motion")
+        self.assertIn("-Y", str(cm.exception))
+
+    def test_the_motion_checks_home_answer_rests_on_the_home_judge(self):
+        # The answer goes out once the burns' judge has placed the head at
+        # its home; a judge that fails ends the test before the check starts
+        # (nothing posted, nothing built), in setup.check-motion and in
+        # motion.release alike; both refuse to start without a manual home's
+        # reference (their precheck is the burns' own). The kernel counters
+        # are not judged across the check's controller starts, which zero
+        # them: a home made with manual offsets reads them before, zero after.
+        from forgetest.suite import setup_dark, setup_burns
+        home = {"seq": 1, "id": "home", "kind": "choice", "text": "Is the head there?"}
+        self.result = self.motion_result(4157, 1338)
+        self.prompts = [home]
+        with mock.patch.object(setup_dark, "read_position", side_effect=[[1600, 1600, 0], [0, 0, 0]]):
+            try:
+                self.run_check("setup.check-motion")
+            except Failed as e:
+                self.fail("a head homed with manual offsets failed the check: %s" % e)
+        self.assertEqual(self.home_judge.call_count, 1)
+        self.assertIn(("/wiz/motion/answer", {"seq": "1", "value": "The head is home"}), self.fake.posts)
+        reg = catalog.load_suite()
+        for tid in ("setup.check-motion", "motion.release"):
+            self.fake.posts.clear()
+            self.prompts = [dict(home)]
+            self.home_judge.side_effect = Failed("the head is not at its home against the gantry stops")
+            built = AssertionError("%s reached for the machine before the home judge" % tid)
+            with contextlib.ExitStack() as stack:
+                accel = stack.enter_context(mock.patch("forgetest.hw.AccelSampler", side_effect=built))
+                if tid == "motion.release":         # its own client, built after the judge
+                    stack.enter_context(mock.patch("forgetest.hw.Forgectrl", side_effect=built))
+                with self.assertRaises(Failed) as cm:
+                    self.run_check(tid)
+            self.assertIn("not at its home", str(cm.exception), tid)
+            self.assertFalse(accel.called, tid)
+            self.assertFalse([p for p in self.fake.posts if p[0].startswith("/wiz/motion/")], tid)
+            self.assertTrue(callable(reg[tid].precheck), tid)
+            with mock.patch.object(setup_burns, "head_referenced", return_value="no manual home"):
+                self.assertEqual(reg[tid].precheck(), "no manual home", tid)
 
     def test_the_header_capture_turns_cloud_mode_on_with_the_phrase(self):
         # the check then refuses to start: the failure is the check's own,

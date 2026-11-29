@@ -33,7 +33,9 @@ kept in the evidence (sample_gap_ms). The check before a drill that
 nothing feeds the watchdog (the charge pump dead and the engine idle)
 says only that no other run holds HV up when the drill begins.
 """
+import contextlib
 import errno
+import mmap
 import os
 import struct
 import time
@@ -546,7 +548,7 @@ def check_hv_off(ctx):
 
 @test("kernel.latch-locked-idle", title="Laser latch locked at idle", subsystem="kernel",
       kind="auto", always=True, est_min=1,
-      covers=_KERNEL_COVERS + [("forgectrl", "src/super.c"),
+      covers=_KERNEL_COVERS + [("forgectrl", "src/super.c"), ("forgectrl", "src/lenshome.*"),
                                ("grblhal-glowforge", "src/glowforge_laser.c"),
                                ("grblhal-glowforge", "src/driver.c")],
       description="With the machine idle the kernel latch reads locked, the FIRE line is not "
@@ -1079,11 +1081,75 @@ def _fire_phase(ctx, mode):
 RETRACE_BYTES = TICK_HZ // 2            # half a second of FIRE bytes played backward
 
 
-def retrace_why(started, samples, end_state, played, back, at_end, tail):
+GPIO2_BASE = 0x020A0000
+GPIO_PSR, GPIO_ICR2, GPIO_IMR, GPIO_ISR, GPIO_EDGE_SEL = 0x08, 0x10, 0x14, 0x18, 0x1C
+FIRE_PIN = 30                   # GPIO2_30, the FIRE line
+FIRE_ICR_SHIFT = (FIRE_PIN - 16) * 2
+ICR_RISING = 0b10
+
+
+class FireEdge:
+    """GPIO2's edge detector on the FIRE pad, which is SION, so the
+    detector sees what the pad carries, a pulse of a microsecond included,
+    where a sysfs sample cannot. Set to latch a rising edge in ISR with the
+    pin's interrupt left masked (no interrupt is raised), and put back as
+    found."""
+
+    def __init__(self, regs=None):
+        """regs: a map of GPIO2's registers to use instead of /dev/mem's."""
+        self.fd = None
+        if regs is None:
+            self.fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+            regs = mmap.mmap(self.fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE,
+                             offset=GPIO2_BASE)
+        self.m = regs
+        self.icr2 = self.edge_sel = None
+
+    def _rd(self, off):
+        return int.from_bytes(self.m[off:off + 4], "little")
+
+    def _wr(self, off, value):
+        self.m[off:off + 4] = value.to_bytes(4, "little")
+
+    def arm(self):
+        """None once a rising edge on FIRE latches, else why it cannot."""
+        bit = 1 << FIRE_PIN
+        if self._rd(GPIO_IMR) & bit:
+            return "an interrupt is enabled on the FIRE pin (GPIO2 IMR bit %d)" % FIRE_PIN
+        self.icr2, self.edge_sel = self._rd(GPIO_ICR2), self._rd(GPIO_EDGE_SEL)
+        self._wr(GPIO_EDGE_SEL, self.edge_sel & ~bit)
+        self._wr(GPIO_ICR2, (self.icr2 & ~(0b11 << FIRE_ICR_SHIFT)) | (ICR_RISING << FIRE_ICR_SHIFT))
+        return None
+
+    def fire_high(self):
+        return bool(self._rd(GPIO_PSR) & (1 << FIRE_PIN))
+
+    def clear(self):
+        self._wr(GPIO_ISR, 1 << FIRE_PIN)       # write one to clear
+
+    def latched(self):
+        return bool(self._rd(GPIO_ISR) & (1 << FIRE_PIN))
+
+    def close(self):
+        try:
+            if self.icr2 is not None:
+                self._wr(GPIO_ICR2, self.icr2)
+                self._wr(GPIO_EDGE_SEL, self.edge_sel)
+            self.clear()
+        finally:
+            if self.fd is not None:
+                self.m.close()
+                os.close(self.fd)
+
+
+def retrace_why(started, samples, end_state, played, back, at_end, tail, edge=None):
     """None when the backward run over FIRE bytes, with the latch unlocked,
-    ran, kept FIRE and LASER_ON low in every sample, ended idle, and came
-    back to its waypoint within the deceleration tail; else why not.
-    samples: (t, laser_enable, laser_on) read through the backward run."""
+    ran, kept FIRE and LASER_ON low in every sample, latched no rising edge
+    on the FIRE pad, ended idle, and came back to its waypoint within the
+    deceleration tail; else why not. samples: (t, laser_enable, laser_on)
+    read through the backward run. edge: the FIRE pad's edge detector,
+    {"low_at_clear": FIRE read low when its latch was cleared after the
+    stop, "latched": a rising edge latched by the backward run's end}."""
     if started != "running":
         return "the backward run never ran (state %s)" % started
     if not samples:
@@ -1091,6 +1157,12 @@ def retrace_why(started, samples, end_state, played, back, at_end, tail):
     lit = [s for s in samples if s[1] != "0" or s[2] != "0"]
     if lit:
         return "FIRE or LASER_ON driven during the backward run over FIRE bytes: %s" % lit[:5]
+    if not isinstance(edge, dict):
+        return "the FIRE pad's edge detector was not read"
+    if edge.get("low_at_clear") is not True:
+        return "FIRE did not read low after the stop: an edge in the backward run could not show"
+    if edge.get("latched") is not False:
+        return "a rising edge on the FIRE pad latched during the backward run (GPIO2 ISR bit %d)" % FIRE_PIN
     if end_state != "idle":
         return "the backward run ended in %s" % end_state
     waypoint = played - back
@@ -1121,7 +1193,17 @@ def _retrace_phase(ctx):
     samples = []
     started = end_state = None
     played = back = at_end = None
-    with PulseDevice(ctx) as dev:
+    # The FIRE pad's edge detector, set to latch a rising edge: cleared once
+    # the stop has parked FIRE low, read at the backward run's end, put
+    # back as found on every way out.
+    edge = {}
+    with contextlib.ExitStack() as stack:
+        fe = FireEdge()
+        stack.callback(fe.close)            # put back as found, whatever arm() wrote
+        why = fe.arm()
+        if why is not None:
+            raise Failed("R: %s" % why)
+        dev = stack.enter_context(PulseDevice(ctx))
         dev.rewind()
         wr("cnc/enable", 1)
         ctx.sleep(0.5)
@@ -1146,6 +1228,8 @@ def _retrace_phase(ctx):
             ctx.check(back > 0 and played - back > len(POWER0),
                       "R: no FIRE bytes to play backward (played %d, max_backtrack %d)", played, budget)
             run_guard("R")
+            edge["low_at_clear"] = not fe.fire_high()
+            fe.clear()
             wr("cnc/resume", -back)
             t0 = time.monotonic()
             gaps = SampleGaps(ctx, "R back")
@@ -1162,6 +1246,7 @@ def _retrace_phase(ctx):
                     break
             end_state = rd("cnc/state")
             at_end = rd_pos()[3]
+            edge["latched"] = fe.latched()
         finally:
             wr("cnc/laser_latch", 1)
         # the rest of the program, latch locked: FIRE stays high impedance
@@ -1170,12 +1255,15 @@ def _retrace_phase(ctx):
         drained = wait_state(ctx, "idle", 10)
     snap(ctx, "R post")
     ev["R"] = {"started": started, "samples": len(samples), "end_state": end_state, "processed": at_end,
-               "drained": drained, "laser_on_sampled": rd("cnc/laser_on_sampled"), "faults": rd("cnc/faults")}
-    ctx.log("R: %d samples through the backward run, end state %s, processed %s", len(samples), end_state, at_end)
-    why = retrace_why(started, samples, end_state, played, back, at_end, tail)
+               "drained": drained, "edge": edge, "laser_on_sampled": rd("cnc/laser_on_sampled"),
+               "faults": rd("cnc/faults")}
+    ctx.log("R: %d samples through the backward run, end state %s, processed %s, FIRE pad edge %s",
+            len(samples), end_state, at_end, edge)
+    why = retrace_why(started, samples, end_state, played, back, at_end, tail, edge)
     ctx.check(why is None, "R: %s", why)
     ctx.check(drained == "idle", "R: the drain ended in %s", drained)
-    ctx.log("R PASS: FIRE low through a backward run over FIRE bytes with the latch unlocked")
+    ctx.log("R PASS: FIRE low through a backward run over FIRE bytes with the latch unlocked, no "
+            "rising edge latched on its pad")
 
 
 def _lead_phase(ctx, tick):
@@ -1275,7 +1363,10 @@ START_STEP = ("The drill starts only while no run feeds the charge-pump watchdog
                   "end-of-data is a true underrun, the backstop drops FIRE and stop acks it. R: a "
                   "controlled stop inside a FIRE window, then a backward run over the FIRE bytes "
                   "with the latch unlocked: the run reads running, FIRE and LASER_ON stay low in "
-                  "every sample, and it plays back to its waypoint. K3: the latch unlocked 0.15 s "
+                  "every sample, the FIRE pad's edge detector (GPIO2, set to latch a rising edge, its "
+                  "interrupt masked, cleared once the stop has parked FIRE low and put back as found) "
+                  "latches no edge, a pulse of a microsecond included, and it plays back to its "
+                  "waypoint. K3: the latch unlocked 0.15 s "
                   "into a run drives the latch pin but never restores the FIRE drive to the run in "
                   "flight - laser_enable stays 0 for the whole run. The drill ends with the latch "
                   "locked, a halt and a stop, the 40 V rail up, and the loop closed again.")
@@ -1335,8 +1426,11 @@ def fire_line(ctx):
       covers=_KERNEL_COVERS,
       requires=["kernel.k1-k2"], precheck=hv_off, actions=["interlock"], hands=["present"],
       steps=[CHAIN_STEP, HANDS_STEP, START_STEP],
-      description="Two phases behind one takeover, zero duty, motors locked, a 1 kHz tick, with "
-                  "the safety chain held open at the remote-interlock loop. E: a resume whose lead "
+      description="Three phases behind one takeover, zero duty, motors locked, with the safety "
+                  "chain held open at the remote-interlock loop. G (10 kHz, 125000 Hz/s, latch "
+                  "locked, after a controlled stop): a resume lead of 423 bytes, one shorter than "
+                  "the acceleration, is refused with ERANGE and the engine stays idle, and a lead of "
+                  "424 runs to its end. At a 1 kHz tick, E: a resume whose lead "
                   "is longer than the data (the ring drains before the waypoint) ends the run at "
                   "end-of-data within a few ticks, not one re-notify period (255 ticks) later: the "
                   "script publishes end-of-data in its mailbox and the host decodes on that, not on "
@@ -1389,6 +1483,44 @@ def resume_lead(ctx):
                       "E: an underrun was counted on a normal completion")
             ctx.check(ev["E"]["faults"] == "0", "E: faults=%s", ev["E"]["faults"])
             ctx.log("E PASS: end-of-data before the waypoint ended the run on time")
+
+            # ---- G: the lead's lower bound at 10 kHz and 125000 Hz/s, latch
+            # locked: 423 bytes, shorter than the acceleration (424), is
+            # refused with the engine left idle; 424 runs
+            g_stream = POWER0 + PAD * TICK_HZ               # 1 s of pads
+            wr("cnc/motor_lock", 15)
+            wr("cnc/laser_latch", 1)
+            wr("cnc/ramp_rate", 125000)
+            wr("cnc/step_freq", TICK_HZ)
+            refused = None
+            with PulseDevice(ctx) as dev:
+                dev.rewind()
+                wr("cnc/enable", 1)
+                ctx.sleep(0.5)
+                dev.write(g_stream)
+                wr("cnc/run", 1)
+                ctx.sleep(0.2)
+                wr("cnc/stop", 1)
+                stopped = wait_state(ctx, "idle", 5, poll=0.01)
+                ctx.check(stopped == "idle", "G: the controlled stop did not reach idle (state=%s)", stopped)
+                try:
+                    wr("cnc/resume", 423)
+                except OSError as e:
+                    refused = errno.errorcode.get(e.errno, str(e.errno))
+                after_refusal = rd("cnc/state")
+                wr("cnc/resume", 424)
+                started = wait_state(ctx, "running", 2, poll=0.002)
+                ended = wait_state(ctx, "idle", 5)
+            ev["G"] = {"lead_423": refused or "accepted", "state_after_423": after_refusal,
+                       "lead_424": started, "end_state": ended}
+            ctx.log("G: lead 423 -> %s (state %s); lead 424 -> %s, ended %s", refused or "accepted",
+                    after_refusal, started, ended)
+            ctx.check(refused == "ERANGE", "G: a 423-byte lead at 10 kHz was not refused with ERANGE (%s)",
+                      refused or "accepted")
+            ctx.check(after_refusal == "idle", "G: the engine left idle on a refused lead (%s)", after_refusal)
+            ctx.check(started == "running" and ended == "idle",
+                      "G: a 424-byte lead did not run to its end (%s, then %s)", started, ended)
+            ctx.log("G PASS: the shortest lead the acceleration allows runs, one byte shorter is refused")
 
             _lead_phase(ctx, tick)
         finally:

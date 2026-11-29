@@ -29,7 +29,8 @@ from forgetest.suite import image
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LAYER = os.path.join(REPO, "meta-forgefirm", "recipes-forgefirm")
 # The BSP layer's interfaces file, from the meta-openglow checkout beside
-# forgefirm's (forgetest-ci checks out its scarthgap branch there).
+# forgefirm's (forgetest-ci checks it out there at the commit the kas lock
+# names).
 BSP_INTERFACES = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
     "meta-openglow", "meta-openglow-core", "recipes-core", "init-ifupdown", "init-ifupdown", "interfaces")
@@ -387,6 +388,138 @@ class ControllerInitTests(unittest.TestCase):
         self.assertEqual(argv[-1], "http://127.0.0.1:80/controller/start", argv)
         self.assertFalse([a for a in argv if token in a], argv)
         self.assertIn('header = "X-ForgeFIRM-Token: %s"\n' % token, stdin)
+
+
+@unittest.skipUnless(os.path.isdir(LAYER) and shutil.which("pidof") and shutil.which("sh"),
+                     "needs Linux, pidof and a forgefirm checkout")
+class ControllerInitStopTests(unittest.TestCase):
+    """grblhal.init's stop, from a copy whose token file, forgectrl path and
+    sysfs tree are in a scratch tree, with curl and pkill stand-ins first on
+    its PATH, each noting what the safing pair read when it ran: the stop
+    writes the pair before it asks forgectrl; a stop forgectrl carried out
+    (200) ends the script there, exit 0, with no signal; a stop forgectrl
+    refuses while forgectrl runs (409, or any other answer but 500) signals
+    nothing and says its answer, the pair in; a stop forgectrl did not carry
+    out (no answer, 500, or a token that cannot be read, when nothing is
+    asked) signals, the pair in before the signal; with no forgectrl the
+    stop kills the controller, the pair in first; with no kernel module tree
+    to write the pair to it still signals, and its standard error is
+    empty."""
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp(prefix="forgetest-ctlstop.")
+        self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
+        os.makedirs(os.path.join(self.t, "bin"))
+        os.makedirs(os.path.join(self.t, "sys", "cnc"))
+        for name in ("stop", "laser_latch"):
+            with open(os.path.join(self.t, "sys", "cnc", name), "w") as f:
+                f.write("0\n")
+        with open(os.path.join(self.t, "token"), "w") as f:
+            f.write("0123456789abcdef" * 4 + "\n")
+        # Each stand-in notes what the safing pair read when it ran.
+        saw = 'echo "$(cat %s/sys/cnc/stop) $(cat %s/sys/cnc/laser_latch)" >> %s/%%s.saw\n' % ((self.t,) * 3)
+        for name, body in (("curl", 'cat > /dev/null\n' + saw % "curl" + 'cat %s/answer\n' % self.t),
+                           ("pkill", 'printf "%%s\\n" "$@" >> %s/pkill.argv\n' % self.t + saw % "pkill")):
+            p = os.path.join(self.t, "bin", name)
+            with open(p, "w") as f:
+                f.write("#!/bin/sh\n" + body)
+            os.chmod(p, 0o755)
+        with open(os.path.join(LAYER, "grblhal-glowforge", "grblhal-glowforge", "grblhal.init")) as f:
+            src = f.read()
+        src = src.replace("TOKEN_FILE=/data/forgefirm/panel.token", "TOKEN_FILE=%s/token" % self.t)
+        src = src.replace("FORGECTRL=/usr/bin/forgectrl", "FORGECTRL=%s/forgectrl" % self.t)
+        src = src.replace("SYSFS=/sys/glowforge", "SYSFS=%s/sys" % self.t)
+        self.assertIn("FORGECTRL=%s/forgectrl" % self.t, src)
+        self.assertIn("SYSFS=%s/sys" % self.t, src)
+        self.init = os.path.join(self.t, "grblhal.init")
+        with open(self.init, "w") as f:
+            f.write(src)
+
+    def forgectrl_runs(self):
+        """A process whose executable is the script's forgectrl."""
+        exe = os.path.join(self.t, "forgectrl")
+        shutil.copy(os.path.realpath(shutil.which("sh")), exe)
+        p = subprocess.Popen([exe, "-c", "while :; do sleep 1; done"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        for _ in range(50):
+            if subprocess.run(["pidof", "forgectrl"], capture_output=True).returncode == 0:
+                break
+            time.sleep(0.05)
+
+    def stop(self, answer):
+        with open(os.path.join(self.t, "answer"), "w") as f:
+            f.write(answer)
+        env = dict(os.environ, PATH="%s/bin:%s" % (self.t, os.environ.get("PATH", "")))
+        return subprocess.run(["sh", self.init, "stop"], capture_output=True, text=True, env=env, timeout=30)
+
+    def pkilled(self):
+        try:
+            with open(os.path.join(self.t, "pkill.argv")) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def saw(self, who):
+        """The safing pair as that stand-in found it, one line per run."""
+        try:
+            with open(os.path.join(self.t, who + ".saw")) as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
+    def test_a_stop_forgectrl_carried_out_ends_there(self):
+        self.forgectrl_runs()
+        r = self.stop("200")
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.pkilled(), [])
+        self.assertEqual(self.saw("curl"), "1 1\n")    # in before forgectrl was asked
+
+    def test_a_refused_stop_with_forgectrl_running_signals_nothing_the_pair_in(self):
+        self.forgectrl_runs()
+        for answer in ("409", "403"):
+            with self.subTest(answer=answer):
+                for name in ("stop", "laser_latch"):
+                    with open(os.path.join(self.t, "sys", "cnc", name), "w") as f:
+                        f.write("0\n")
+                if os.path.exists(os.path.join(self.t, "curl.saw")):
+                    os.remove(os.path.join(self.t, "curl.saw"))
+                r = self.stop(answer)
+                self.assertEqual(self.pkilled(), [])
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(answer, r.stdout)
+                self.assertEqual(self.saw("curl"), "1 1\n")    # in before forgectrl was asked
+
+    def test_a_stop_forgectrl_did_not_carry_out_signals_after_the_pair(self):
+        self.forgectrl_runs()
+        token = os.path.join(self.t, "token")
+        for case in ("000", "500", "no token"):
+            with self.subTest(case=case):
+                for name in ("stop", "laser_latch"):
+                    with open(os.path.join(self.t, "sys", "cnc", name), "w") as f:
+                        f.write("0\n")
+                for who in ("pkill", "curl"):
+                    if os.path.exists(os.path.join(self.t, who + ".saw")):
+                        os.remove(os.path.join(self.t, who + ".saw"))
+                if case == "no token":
+                    os.rename(token, token + ".away")
+                self.stop("200" if case == "no token" else case)
+                if case == "no token":
+                    os.rename(token + ".away", token)
+                self.assertEqual(self.saw("pkill"), "1 1\n")
+                self.assertEqual(self.saw("curl"), "" if case == "no token" else "1 1\n")
+
+    def test_with_no_forgectrl_the_stop_kills_the_controller_the_pair_in_first(self):
+        self.stop("000")
+        self.assertEqual(self.pkilled(), ["-f", "^/usr/bin/grblHAL_glowforge"])
+        self.assertEqual(self.saw("pkill"), "1 1\n")
+
+    def test_with_no_kernel_module_tree_the_stop_still_signals_and_says_nothing_of_it(self):
+        shutil.rmtree(os.path.join(self.t, "sys"))
+        os.remove(os.path.join(self.t, "token"))        # curl's stand-in, which reads the pair, is not run
+        r = self.stop("000")
+        self.assertEqual(self.pkilled(), ["-f", "^/usr/bin/grblHAL_glowforge"])
+        self.assertEqual(r.stderr, "")
 
 
 # A stand-in for `python3 -m forgetest` as the init script starts it: it

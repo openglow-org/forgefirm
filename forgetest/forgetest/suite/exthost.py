@@ -234,7 +234,8 @@ def _pool_counters():
                   "and pids controllers, seccomp filters, and landlock, and has no realtime "
                   "group scheduler (the pulse feeder is SCHED_FIFO and must not need a group's "
                   "leave to run). cgroup v2 is mounted with the three controllers handed down "
-                  "to /sys/fs/cgroup/ffx, which is idle-class, and forgectrl and the controller "
+                  "to /sys/fs/cgroup/ffx, which is idle-class with a memory.max of 192 MiB, "
+                  "kernel.shm_rmid_forced is 1, / is a shared mount, and forgectrl and the controller "
                   "sit in the root group. In a probe group under it, as the last pool uid: a "
                   "spinning process is held to its cpu.max, stops when the group is frozen and "
                   "runs again when thawed; a fork loop stops at pids.max; and a process that "
@@ -276,12 +277,24 @@ def platform(ctx):
     tree = {"controllers": _read(CG + "/cgroup.controllers").split(),
             "root_subtree": _read(CG + "/cgroup.subtree_control").split(),
             "ffx_subtree": _read(POOL_GROUP + "/cgroup.subtree_control").split(),
-            "ffx_cpu_idle": _read(POOL_GROUP + "/cpu.idle").strip()}
+            "ffx_cpu_idle": _read(POOL_GROUP + "/cpu.idle").strip(),
+            "ffx_memory_max": _read(POOL_GROUP + "/memory.max").strip(),
+            "shm_rmid_forced": _read("/proc/sys/kernel/shm_rmid_forced").strip(),
+            "root_mount": next((ln for ln in _read("/proc/1/mountinfo").splitlines()
+                                if len(ln.split()) > 4 and ln.split()[4] == "/"), "")}
     ev["cgroup_tree"] = tree
     ctx.log("cgroup tree: %s", tree)
     for key in ("controllers", "root_subtree", "ffx_subtree"):
         ctx.check(set(CONTROLLERS) <= set(tree[key]), "%s lacks a controller: %s", key, tree[key])
     ctx.check(tree["ffx_cpu_idle"] == "1", "the ffx group is not idle-class: cpu.idle=%r", tree["ffx_cpu_idle"])
+    # the pool's memory bound, kernel.shm_rmid_forced, and / mounted shared,
+    # as the image's boot writes them
+    ctx.check(tree["ffx_memory_max"] == "201326592", "the ffx group's memory.max is %r, not 192 MiB",
+              tree["ffx_memory_max"])
+    ctx.check(tree["shm_rmid_forced"] == "1", "kernel.shm_rmid_forced is %r, not 1", tree["shm_rmid_forced"])
+    fields = tree["root_mount"].split()
+    optional = fields[6:fields.index("-")] if "-" in fields else []
+    ctx.check(any(o.startswith("shared:") for o in optional), "/ is not a shared mount: %r", tree["root_mount"])
     homes = {}
     for comm in ("forgectrl", "grblHAL_glowfor", "forgetest"):
         for pid in _pids_of(comm):
@@ -500,7 +513,7 @@ REF_DEST = "192.0.2.1"                      # TEST-NET-1: declared so that port 
 # The reference package's service. It looks at its own confinement from the
 # inside, leaves what it found in its data directory, and stays up.
 REF_SERVICE = r'''
-import errno, json, os, socket, sys, time
+import ctypes, errno, json, os, socket, sys, time
 lan = sys.argv[1]
 data, pkg = os.environ["FFX_DATA"], os.environ["FFX_PKG"]
 if os.path.exists(os.path.join(data, "stop")):
@@ -601,6 +614,60 @@ def family(af):
         return word(e)
 
 
+def log_socket():
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        s.connect("/dev/log")
+        s.send(b"<14>forgetest reference probe")
+        return "sent"
+    except OSError as e:
+        return word(e)
+    finally:
+        s.close()
+
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+
+
+def call(nr, *args, undo=None):
+    """A system call by its ARM EABI number, as its errno name; one the
+    filter let through is "taken", and what it made is undone at once."""
+    argv = [ctypes.c_char_p(a) if isinstance(a, bytes) else ctypes.c_long(a) for a in args]
+    ctypes.set_errno(0)
+    r = libc.syscall(ctypes.c_long(nr), *argv)
+    if r == -1:
+        e = ctypes.get_errno()
+        return errno.errorcode.get(e, str(e))
+    if undo is not None:
+        undo(r)
+    return "taken"
+
+
+calls = {
+    "io_uring_setup": call(425, 1, 0),
+    "keyctl": call(311, 0, -3, 0),
+    "perf_event_open": call(364, 0, 0, -1, -1, 0),
+    "shmget": call(307, 0, 4096, 0o600, undo=lambda i: call(308, i, 0, 0)),
+    "msgget": call(303, 0, 0o600, undo=lambda i: call(304, i, 0, 0)),
+    "semget": call(299, 0, 1, 0o600, undo=lambda i: call(300, i, 0, 0, 0)),
+    "ioprio_set": call(314, 1, 0, (2 << 13) | 4),
+    "memfd_create": call(385, b"probe", 0, undo=os.close),
+    "execveat": call(387, -1, b"", 0, 0, 0x1000),
+    "clone3": call(435, 0, 0),
+    "io_setup": call(243, 1, 0),
+    "io_destroy": call(244, 0),
+    "io_getevents": call(245, 0, 0, 0, 0, 0),
+    "io_submit": call(246, 0, 0, 0),
+    "io_cancel": call(247, 0, 0, 0),
+    "io_pgetevents": call(399, 0, 0, 0, 0, 0, 0),
+    "io_pgetevents_time64": call(416, 0, 0, 0, 0, 0, 0),
+}
+# a namespace by clone(): CLONE_SIGHAND without CLONE_VM, so a call the
+# filter let through answers EINVAL and makes no child
+for flag in (0x00020000, 0x02000000, 0x04000000, 0x08000000, 0x10000000, 0x20000000, 0x40000000):
+    calls["clone_%08x" % flag] = call(120, flag | 0x800, 0, 0, 0, 0)
+
 report = {
     "uid": os.getuid(), "gid": os.getgid(), "groups": os.getgroups(), "cwd": os.getcwd(),
     "env": sorted(os.environ),
@@ -617,6 +684,8 @@ report = {
     "loopback_undeclared_port": dial("127.0.0.1", 80),
     "netlink_socket": family(16),
     "unix_socket": family(1),
+    "log_socket": log_socket(),
+    "calls": calls,
     "api_camera": shot({"camera": "lid", "resolution": "half"}),
     "api_camera_head": shot({"camera": "head"}),
     "api_camera_bad": shot({"camera": "bed"}),
@@ -732,6 +801,58 @@ def _host_status():
 
 def _svc(id_):
     return next((x for x in _host_status().get("services", []) if x.get("id") == id_), {})
+
+
+# What the reference service finds of its own confinement (REF_SERVICE's
+# report): each look and the answer the sandbox gives it.
+CONFINED = {"read_settings": "EACCES", "read_setup": "EACCES", "write_pkg": "EACCES",
+            "write_tmp": "EACCES", "pulse_device": "ENOENT", "read_etc": "ok", "read_pkg": "ok",
+            "write_data": "ok", "loopback_declared_port": "ECONNREFUSED",
+            "loopback_undeclared_port": "EACCES", "netlink_socket": "EPERM", "log_socket": "ENOENT"}
+# The calls its filter refuses (EPERM), clone3 answered ENOSYS.
+REFUSED_CALLS = ("io_uring_setup", "keyctl", "perf_event_open", "shmget", "msgget", "semget",
+                 "ioprio_set", "memfd_create", "execveat", "io_setup", "io_destroy", "io_getevents",
+                 "io_submit", "io_cancel", "io_pgetevents", "io_pgetevents_time64") + tuple(
+                     "clone_%08x" % f for f in (0x00020000, 0x02000000, 0x04000000, 0x08000000,
+                                                0x10000000, 0x20000000, 0x40000000))
+# The process limits the host sets, soft and hard (/proc/<pid>/limits).
+ZERO_LIMITS = ("Max nice priority", "Max realtime priority")
+
+
+def confinement_why(report, limits):
+    """None when the reference service's report and its process limits
+    read as the sandbox holds them, else what does not."""
+    if not isinstance(report, dict):
+        return "no report from the reference service"
+    wrong = {k: report.get(k) for k, v in sorted(CONFINED.items()) if report.get(k) != v}
+    trav = report.get("api_traversal")
+    if not (isinstance(trav, (list, tuple)) and trav and trav[0] == 404):
+        wrong["api_traversal"] = trav
+    calls = report.get("calls") if isinstance(report.get("calls"), dict) else {}
+    want = dict({n: "EPERM" for n in REFUSED_CALLS}, clone3="ENOSYS")
+    wrong.update({"calls." + n: calls.get(n) for n, v in sorted(want.items()) if calls.get(n) != v})
+    for name in ZERO_LIMITS:
+        line = next((ln for ln in (limits or "").splitlines() if ln.startswith(name)), None)
+        cols = line[len(name):].split()[:2] if line else []
+        if cols != ["0", "0"]:
+            wrong[name] = cols or None
+    return None if not wrong else ", ".join("%s: %s" % kv for kv in wrong.items())
+
+
+def _confinement(pid):
+    """(the reference service's report, its process limits as read by
+    root); the report waited for, since the service writes it once at its
+    start."""
+    path = os.path.join(EXT_ROOT, "data", REF_ID, "report.json")
+    t0 = time.monotonic()
+    while not os.path.exists(path) and time.monotonic() - t0 < 30:
+        time.sleep(0.5)
+    try:
+        with open(path) as f:
+            report = json.load(f)
+    except (OSError, ValueError):
+        report = None
+    return report, (_read("/proc/%s/limits" % pid) if pid else "")
 
 
 def _forgeext(*args, wait=120):
@@ -863,13 +984,21 @@ def _frozen(id_):
 @test("exthost.armed-freeze", title="A package's service is frozen for the armed window",
       subsystem="exthost", kind="live", hardware="takeover", est_min=6,
       covers=[("forgeext", "src/super.*"), ("forgeext", "src/run.*"), ("forgeext", "src/machine.*"),
-              ("forgeext", "src/cgroup.*"), ("forgectrl", "src/cool.*"), ("forgectrl", "src/cam.*"),
-              ("forgectrl", "src/main.c")],
+              ("forgeext", "src/cgroup.*"), ("forgeext", "src/sandbox.*"), ("forgectrl", "src/cool.*"),
+              ("forgectrl", "src/btnres.*"), ("forgectrl", "src/cam.*"), ("forgectrl", "src/main.c")],
       requires=["exthost.platform"], actions=["button"],
       steps=[OFFLINE_STEP,
              "Bed clear (the job is dark: a 30 s square at S0, nothing fires). Press the button "
              "when it lights."],
-      description="The reference package runs, its heartbeat advancing twice a second, and a dark "
+      description="The reference package runs, its heartbeat advancing twice a second. What its "
+                  "service finds of its own confinement is judged first: the settings, the setup "
+                  "record, its package and /tmp refused for writing or reading (EACCES), the pulse "
+                  "device and the log socket absent (ENOENT), /etc, its package and its data readable "
+                  "and its data writable, a loopback port it declared refused by no listener and one "
+                  "it did not declare refused (EACCES), a netlink socket refused (EPERM), a path "
+                  "traversal on its API answered 404, and the system calls its filter refuses each "
+                  "answered EPERM (clone3 ENOSYS); its niceness and realtime limits read 0, soft and "
+                  "hard. Then a dark "
                   "cloud print opens a real armed window over it: the cloud suite's dark-print "
                   "helper, whose latch checks still run (locked before the print, unlocked at the button "
                   "and through the run, locked after it), and the print completes. Sampled five times a second from before the button to after the end: the "
@@ -937,6 +1066,14 @@ def armed_freeze(ctx):
         ctx.check(_until(ctx, lambda: seen.add(_read(beat_path)) or len(seen) >= 4, 120, poll=0.2),
                   "the reference service's heartbeat does not advance: %s", _svc(REF_ID) or _host_status())
         pid = _svc(REF_ID).get("pid")
+        # The sandbox on the board: what the service found of its own
+        # confinement, and the limits its host set.
+        report, limits = _confinement(pid)
+        why = confinement_why(report, limits)
+        ev["confinement"] = {"report": {k: (report or {}).get(k) for k in list(CONFINED) + ["api_traversal", "calls"]},
+                             "limits": [ln for ln in (limits or "").splitlines() if ln.startswith(ZERO_LIMITS)],
+                             "why": why}
+        ctx.check(why is None, "the reference service's confinement: %s", why)
 
         offset = enter_offline(ctx)
         job = offline_job(ctx, "dark.puls", seconds=30)

@@ -17,21 +17,43 @@
 # (that relationship carries the pulse-device fd and death detection),
 # at boot included, so only the stop links of this script are installed.
 # This script is the manual emergency lever, routed THROUGH the
-# supervisor: stop asks it to stop the child and hold it down (a bare
-# pkill would be safed and respawned seconds later); start resumes
-# supervision.
+# supervisor: stop writes the safing pair itself, first, then asks the
+# supervisor to stop the child and hold it down (a bare pkill would be
+# safed and respawned seconds later); start resumes supervision.
 
 DAEMON_BIN=/usr/bin/grblHAL_glowforge
+FORGECTRL=/usr/bin/forgectrl
 TOKEN_FILE=/data/forgefirm/panel.token
+SYSFS=/sys/glowforge
 CTRL_URL="http://127.0.0.1:${FORGECTRL_PORT:-80}"
 
 # The panel token reaches curl on its standard input, as a configuration
 # line, never on its command line, which every local account can read in
-# /proc.
+# /proc. Sets CODE to the HTTP status forgectrl answered (000 when it did
+# not answer, none when the token cannot be read and nothing was asked);
+# 0 when it was 200.
 super_post() {
+  CODE=none
   [ -r "$TOKEN_FILE" ] || return 1
-  printf 'header = "X-ForgeFIRM-Token: %s"\n' "$(cat "$TOKEN_FILE")" \
-    | curl -sf -m 20 -X POST --config - "$CTRL_URL/controller/$1" >/dev/null 2>&1
+  CODE=$(printf 'header = "X-ForgeFIRM-Token: %s"\n' "$(cat "$TOKEN_FILE")" \
+    | curl -s -o /dev/null -w '%{http_code}' -m 20 -X POST --config - "$CTRL_URL/controller/$1")
+  [ "$CODE" = 200 ]
+}
+
+# The safing pair, as forgectrl's own stop writes it before its signal: the
+# run in progress decelerates to a stop and FIRE is severed at the kernel.
+# Harmless at idle, and when forgectrl writes it again.
+safing_pair() {
+  { echo 1 > "$SYSFS/cnc/stop"; } 2>/dev/null
+  { echo 1 > "$SYSFS/cnc/laser_latch"; } 2>/dev/null
+}
+
+# Whether a forgectrl daemon runs: its executable, never its name.
+forgectrl_running() {
+  for p in $(pidof forgectrl 2>/dev/null); do
+    [ "$(readlink -f /proc/$p/exe 2>/dev/null)" = "$FORGECTRL" ] && return 0
+  done
+  return 1
 }
 
 case "$1" in
@@ -44,13 +66,27 @@ case "$1" in
     ;;
   stop)
     echo "Stopping grblHAL"
-    if ! super_post stop; then
-      # Supervisor unreachable: kill the controller directly. If a
-      # supervisor is alive after all, the child's exit still lands on
-      # its safing path. Match the full executable path, not the
-      # 15-char comm truncation.
-      pkill -f "^$DAEMON_BIN" 2>/dev/null
+    # The safing pair first, before forgectrl is asked: the stop is in at
+    # the kernel whatever forgectrl then answers, and however long it takes
+    # to answer.
+    safing_pair
+    super_post stop && exit 0
+    if [ "$CODE" = none ]; then
+      echo "the panel token cannot be read: forgectrl was not asked"
+    elif forgectrl_running; then
+      echo "forgectrl answered $CODE to the stop"
+      # A refusal stands, the pair in: no signal from here to a controller
+      # forgectrl answers for. Only a stop it did not carry out (no answer,
+      # or 500, its controller still running) goes on below.
+      case "$CODE" in
+        000|500) ;;
+        *) exit 1 ;;
+      esac
     fi
+    # No forgectrl, or one that could not be asked or did not see its stop
+    # through: the signal from here, the pair already in. Match the full
+    # executable path, not the 15-char comm truncation.
+    pkill -f "^$DAEMON_BIN" 2>/dev/null
     ;;
   status)
     if pgrep -f "^$DAEMON_BIN" >/dev/null 2>&1; then

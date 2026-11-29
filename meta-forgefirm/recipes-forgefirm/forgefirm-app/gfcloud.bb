@@ -22,5 +22,6 @@ do_install() {
 }
 
 # Shares the Glowforge web-service config with gfhome (SERVICE section,
-# camera captures via forgectrl); pulls the shared machine glue.
-RDEPENDS:${PN} += "python3-core python3-ffmachine python3-gfhardware python3-gfutilities"
+# camera captures via forgectrl), and seeds its configuration from the
+# sample gfhome installs; pulls the shared machine glue.
+RDEPENDS:${PN} += "gfhome python3-core python3-ffmachine python3-gfhardware python3-gfutilities"

@@ -72,6 +72,9 @@ import errno, fcntl, os, signal, struct, sys, time
 from forgetest.suite import kernel as catalog
 
 TICK_HZ = 10000
+# K2's resume lead: longer than the acceleration at 10 kHz and 125000 Hz/s
+# (424 bytes; a shorter forward lead is refused, ERANGE).
+K2_LEAD = 500
 FIRE = b'\x10'
 PAD = b'\x00'
 XSTEP = b'\x01'
@@ -270,8 +273,8 @@ def drill_k2():
     step_sec = (XSTEP + PAD * 4) * 1000      # 1000 X steps at 2 kHz
     stream = (POWER0 + PAD * TICK_HZ + step_sec + PAD * (TICK_HZ // 2)
               + FIRE * (2 * TICK_HZ) + PAD * TICK_HZ)
-    print('K2: %d bytes = %.1f s; latch stays LOCKED; waypoint +200; motor_lock=%d'
-          % (len(stream), len(stream) / TICK_HZ, lock))
+    print('K2: %d bytes = %.1f s; latch stays LOCKED; waypoint +%d; motor_lock=%d'
+          % (len(stream), len(stream) / TICK_HZ, K2_LEAD, lock))
     snap('pre ')
     wr('cnc/motor_lock', lock)
     wr('cnc/laser_latch', 1)
@@ -292,8 +295,8 @@ def drill_k2():
         if state != 'idle':
             print('FAIL: controlled stop did not reach idle (state=%s)' % state)
             return 1
-        print('paused inside the pads; resuming with waypoint +200 (latch LOCKED)')
-        wr('cnc/resume', 200)
+        print('paused inside the pads; resuming with waypoint +%d (latch LOCKED)' % K2_LEAD)
+        wr('cnc/resume', K2_LEAD)
         wait_state('running', 2, poll=0.005)
         hits, state = watch_laser_until_idle(20)
         pos_after = rd_pos()

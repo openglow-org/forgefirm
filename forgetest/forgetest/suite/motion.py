@@ -25,7 +25,8 @@ from .. import hw
 from ..runner import Failed
 
 _MOTION_COVERS = [("grblhal-glowforge", "src/**"), ("kernel-module-glowforge", "**"),
-                  ("forgectrl", "src/super.*"), ("forgectrl", "src/liveness.*")]
+                  ("forgectrl", "src/super.*"), ("forgectrl", "src/liveness.*"),
+                  ("forgectrl", "src/lenshome.*")]
 
 
 def controller_pid():
@@ -699,8 +700,9 @@ def microstep_modes(ctx):
 # ---------------------------------------------------------------- liveness
 
 @test("motion.liveness-probe", title="Supervisor motion-liveness verdict", subsystem="motion",
-      kind="auto", est_min=1,
-      covers=[("forgectrl", "src/super.c"), ("forgectrl", "src/liveness.c"), ("kernel-module-glowforge", "**")],
+      kind="auto", est_min=1, mode="grbl",
+      covers=[("forgectrl", "src/super.c"), ("forgectrl", "src/liveness.c"), ("forgectrl", "src/lenshome.*"),
+              ("kernel-module-glowforge", "**")],
       requires=["kernel.latch-locked-idle"],
       steps=["Bed clear, lid closed: the probe jogs the head 15 mm out and back (+X first); "
              "forgectrl is restarted once for a fresh probe."],
@@ -1010,12 +1012,15 @@ def _energize_after(ctx, g, fc):
                   "fault to the stream and clears the stale ring) and moves again without a "
                   "restart. A short SIGSTOP (100 ms, inside the kernel's 200 ms queue) mid-move: "
                   "no underrun, but the step producer comes back later than its lead and its "
-                  "late events clamp; unarmed that is a warning in the controller's log and the "
-                  "move completes with every step (the armed case faults, proven on the host). "
-                  "forgectrl restart mid-move: the controller dies with the daemon within 3 s, its "
-                  "exit is the pulse device's last close, and the kernel's dead man's switch halts "
-                  "the move, locks the latch and makes the head safe (the UV LED, lit for the drill, "
-                  "goes off); the new daemon probes motion and starts its own controller. After each "
+                  "late events clamp; unarmed that is a warning in the controller's log, the "
+                  "clamped axes' homing reference is dropped, and the move completes with every step (the armed "
+                  "case faults, proven on the host). "
+                  "forgectrl restart mid-move: the daemon's stop lands the safing pair first (the "
+                  "latch lock, then cnc/stop: the move decelerates with FIRE severed), then ends its "
+                  "controller in order (SIGTERM, SIGKILL past its grace), which is gone within 3 s; "
+                  "the daemon's exit is the pulse device's last close, and the kernel's dead man's "
+                  "switch makes the head safe (the UV LED, lit for the drill, goes off); the new "
+                  "daemon probes motion and starts its own controller. After each "
                   "drill the head is jogged back by the kernel-measured distance (for the restart, "
                   "read before the new controller re-zeroes the counters). SIGKILL during $H (the web-service "
                   "homing; cloud mode turned on for it with the phrase the cloud step asks for, when "
@@ -1194,9 +1199,11 @@ def deadman(ctx):
     ctx.check(latch_locked(), "latch unlocked after the short stall")
     _return_x(ctx, (x1 - x0) if (x0 is not None and x1 is not None) else None)
 
-    # ---- 3. forgectrl restart mid-move: the controller dies with the daemon,
-    # its exit is the pulse device's last close, and the kernel's dead man's
-    # switch halts the move; the new daemon probes motion and spawns its own
+    # ---- 3. forgectrl restart mid-move: the daemon's stop lands the safing
+    # pair (the move decelerates with FIRE severed) and ends its controller
+    # in order; the daemon's exit is the pulse device's last close, where the
+    # kernel's dead man's switch makes the head safe; the new daemon probes
+    # motion and spawns its own
     m2 = wait_running(10)
     pid2 = m2["pid"]
     spm = _baseline.counter_steps_per_mm()
@@ -1565,10 +1572,10 @@ def _wait_running(ctx, fc, timeout=30, not_pid=None):
 
 
 # motion.deadman's restart drill: the bound on the controller's death after
-# the restart begins (about 1 s on a quiet machine: the daemon stops its
-# HTTP framework, then its lifecycle thread, whose end the parent-death
-# signal follows), and the UV LED's level for the drill (dark; the head's
-# safe state takes it to 0).
+# the restart begins (the daemon's stop lands the safing pair, then its
+# stopping thread sends the controller SIGTERM, with SIGKILL past the
+# grace), and the UV LED's level for the drill (dark; the head's safe state
+# takes it to 0).
 RESTART_GONE_S = 3.0
 RESTART_UV = 20
 
@@ -1586,7 +1593,7 @@ def _restart_problems(rec):
     """motion.deadman's judgment of its restart drill's record. The kernel
     was running the move; the controller died within RESTART_GONE_S of the
     restart; the kernel left running for a state other than underrun (the
-    dead man's switch at the device's last close, not a ring that ran dry);
+    daemon's safing pair, not a ring that ran dry);
     the latch is locked and the head safe (its UV LED off); and
     a controller other than the old one runs on verified motion. Every
     problem in words; an empty list is the pass."""
@@ -1598,7 +1605,7 @@ def _restart_problems(rec):
         p.append("the controller (pid %s) was alive %.0f s after the restart began (%s)"
                  % (rec.get("pid"), RESTART_GONE_S, gone))
     if rec.get("halt_s") is None or rec.get("state_after") in ("running", "underrun"):
-        p.append("the kernel did not leave running through the dead man's switch (%s)" % rec.get("state_after"))
+        p.append("the kernel did not leave running through the daemon's stop (%s)" % rec.get("state_after"))
     if not rec.get("latch_locked"):
         p.append("the latch is not locked after the controller's death")
     if rec.get("uv_led") != 0:
@@ -1646,7 +1653,10 @@ def _drop_reference(ctx, fc):
       subsystem="motion", kind="auto", mode="grbl", est_min=8,
       covers=_MOTION_COVERS + [("forgectrl", "src/status.*"), ("forgectrl", "src/wizdark.*")],
       requires=["motion.jog-roundtrip"],
-      steps=["Bed clear; the head needs 50 mm of free travel each way on X and Y. Nobody touches the gantry."],
+      precheck=lambda: __import__("forgetest.suite.setup_burns", fromlist=["head_referenced"]).head_referenced(),
+      steps=["A manual home against the gantry stops first (Set home here), the head left there, and no "
+             "earlier test's controller start between.",
+             "Bed clear; the head needs 50 mm of free travel each way on X and Y. Nobody touches the gantry."],
       description="$MD releases X and Y by taking their step currents to 0, with the 40 V rail "
                   "untouched (no supply line in the kernel log, cnc/state idle, no fault), drops the "
                   "X and Y reference and locks the machine in alarm. While released a jog, a G0 and "
@@ -1658,11 +1668,24 @@ def _drop_reference(ctx, fc):
                   "$ME energizes with no fault. The drivers are then proven alive the way the machine "
                   "proves it to itself: the Setup motion check runs the liveness probe on the held "
                   "device, with the head-accel p2p its line reports at or above the moving threshold, "
-                  "and the witnessed 50 mm jogs.")
+                  "and the witnessed 50 mm jogs. The check asks first for the head at its home against "
+                  "the gantry stops. The test starts only with X and Y referenced by a manual home (its "
+                  "precheck, the burns' own), and judges the head's place from /status before the "
+                  "release, as the burns do (the head within 0.05 mm of the stops that home declared). "
+                  "The prompt is answered \"The head is home\" on that judgment, on the release's own "
+                  "witness that nothing was shipped, and on the check's return of the head from its "
+                  "probe (the probe's return leg); the release and the check's controller start drop "
+                  "the reference, so nothing read later can place the head.")
 def motor_release(ctx):
     from .setup_dark import run_check
+    from .setup_burns import head_at_home, HOME
 
     ev = ctx.evidence
+    # The head's place against the gantry stops on record before the
+    # release, while X and Y are still referenced: the release drops the
+    # reference, and the motion check at the end asks for the head there.
+    # Nothing is shipped while released (the kernel record below says so).
+    head_at_home(ctx)
     fc = hw.Forgectrl()
     accel = hw.AccelSampler()
     ctx.check(accel.available, "no head accelerometer found (i2c %s): the motion witness is missing",
@@ -1761,8 +1784,13 @@ def motor_release(ctx):
     # The drivers are alive: the machine's own witness says so. The liveness
     # probe is built for the accelerometer (a slow, rough move sampled for
     # seconds); a quick smooth jog is not, and reads as nothing half the time.
+    def on_prompt(p):
+        if p.get("id") == "home":
+            return HOME
+        return "Continue" if p.get("id") == "jogs" else None
+
     ctx.notice("The head moves 50 mm each way on X and on Y. Keep the bed clear.")
-    last = run_check(ctx, "motion", lambda p: "Continue" if p.get("id") == "jogs" else None, 420)
+    last = run_check(ctx, "motion", on_prompt, 420)
     ctx.clear_notice()
     res = last.get("result") or {}
     ev["probe"] = res.get("probe")

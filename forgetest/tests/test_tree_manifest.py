@@ -587,6 +587,23 @@ class PinnedSourcesTests(unittest.TestCase):
                              "%s differs between the pinned components: %s" % (
                                  path, {r: hashlib.sha256(t).hexdigest()[:12] for r, t in copies.items()}))
 
+    def test_initd_outlasts_the_pinned_forgectrl_stop(self):
+        # hw.initd's default bound covers forgectrl.init's stop: its wait for
+        # the daemon (STOP_WAIT_S), then the kill's wait. A shorter bound
+        # reads a slow stop as rc 127, a stop that never happened.
+        import inspect
+        from forgetest import hw
+        text = pinned_file("forgectrl", "init/forgectrl.init")
+        if text is None:
+            why = "init/forgectrl.init at its pin is not in .manifest-cache (manifest-from-tree.py fetches it)"
+            if os.environ.get("GITHUB_ACTIONS"):
+                self.fail(why)
+            self.skipTest(why)
+        m = re.search(rb"^STOP_WAIT_S=(\d+)$", text, re.M)
+        self.assertIsNotNone(m, "the pinned forgectrl.init sets no STOP_WAIT_S")
+        default = inspect.signature(hw.initd).parameters["timeout"].default
+        self.assertGreaterEqual(default, int(m.group(1)) + 5 + 10)
+
 
 if __name__ == "__main__":
     unittest.main()

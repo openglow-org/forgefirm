@@ -153,6 +153,23 @@ class SlotsAndSignatureTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^task (\S+)", self.recipes[0], re.M), ["complete"])
         self.assertEqual(run.evidence["next_slots"], {"slots": ["sd"], "ffboot": ["sd"]})
 
+    def test_an_upload_already_staged_is_put_back_as_found(self):
+        # the owner's staged upload: the drill's archive takes its place for
+        # the apply, and it is back at the end, pass or fail
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                with open(update.STAGED_UPLOAD, "wb") as f:
+                    f.write(b"the owner's upload")
+                if fail:
+                    self.job_lines = self.job_lines[:1] + ["update: the apply failed: another reason"]
+                    with self.assertRaises(Failed):
+                        self.run_test()
+                else:
+                    self.run_test()
+                with open(update.STAGED_UPLOAD, "rb") as f:
+                    self.assertEqual(f.read(), b"the owner's upload")
+                self.assertFalse(os.path.exists(update.STAGED_UPLOAD + ".found"))
+
     def test_a_refusal_the_log_does_not_record_at_the_gate_fails(self):
         # the job's result names the signature, but its outcome line is not
         # the signature gate's

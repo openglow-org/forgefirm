@@ -2844,11 +2844,13 @@ def drill_expstop(g):
     code, body = post_ctrl('stop')
     print('POST /controller/stop -> %s %s (%.2f s)' % (code, body.strip(), time.monotonic() - t_stop))
     if code != 200:
-        # The stop was not taken: nothing here judged a stop, and the drill
-        # ends now, its closing M5 and connection close behind it. Neither
-        # stops a job in flight.
-        print('EXPSTOP FAIL: forgectrl did not take the stop. THE JOB IS STILL BURNING:')
-        print('open the lid now (the safety chain drops the laser at once).')
+        # The stop was not taken: nothing here judged a stop. The drill's
+        # own soft reset ends the job at once (the latch relocked, the
+        # kernel ramped down, the rest dropped). The connection's close at
+        # the exit would also end the burn, as a sender change (the job
+        # held, the laser disarmed), but leave the job held for a resume.
+        g.rt(SOFT_RESET)
+        print('EXPSTOP FAIL: forgectrl did not take the stop; soft reset sent: the job is canceled.')
         return 1
     trail = []
     for _ in range(40):                     # ~5 s at 8 Hz

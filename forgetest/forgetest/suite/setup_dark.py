@@ -149,7 +149,7 @@ def run_check(ctx, wid, on_prompt, timeout_s, on_poll=None):
 
 @test("setup.check-switches", title="The switches check follows the lid and the button",
       subsystem="setup", kind="operator", est_min=3,
-      covers=DARK_COVERS + [("forgectrl", "src/status.c")],
+      covers=DARK_COVERS + [("forgectrl", "src/status.c"), ("forgectrl", "src/switchdev.h")],
       requires=["forgectrl.auth"], actions=["lid", "button", "interlock"],
       description="POST /wiz/switches/start; the check asks for the lid to open and close and for "
                   "a press, each as a 'wait' prompt that the switch edge itself answers; the bench "
@@ -185,7 +185,8 @@ def check_switches(ctx):
 @test("setup.check-airflow", title="The airflow check measures the fans and sets the floors",
       subsystem="setup", kind="auto", est_min=3,
       covers=DARK_COVERS + [("forgectrl", "src/cool.c"), ("forgectrl", "src/airflow.*"),
-                            ("forgectrl", "src/gates.c"), ("forgectrl", "src/super.c")],
+                            ("forgectrl", "src/gates.c"), ("forgectrl", "src/super.c"),
+                            ("forgectrl", "src/lenshome.*")],
       requires=["forgectrl.auth"], precheck=intakes_counted,
       description="POST /wiz/airflow/start: the controller stops, the fans run at the cut profile "
                   "for 35 s, the purge is measured on and off, and the five floors are written: the "
@@ -273,25 +274,50 @@ def check_airflow(ctx):
       subsystem="setup", kind="auto", est_min=5,
       covers=DARK_COVERS + [("forgectrl", "src/super.c"), ("forgectrl", "src/liveness.c"),
                             ("forgectrl", "src/lenshome.*"),
-                            ("forgectrl", "src/accel.c"), ("forgectrl", "src/cool.c")],
+                            ("forgectrl", "src/accel.*"), ("forgectrl", "src/cool.c")],
       requires=["forgectrl.auth", "motion.pacing"],
+      precheck=lambda: __import__("forgetest.suite.setup_burns", fromlist=["head_referenced"]).head_referenced(),
+      steps=["A manual home against the gantry stops first (Set home here), the head left there: the "
+             "check's jogs start from it, and no earlier test's controller start may come between."],
       description="POST /wiz/motion/start: the controller stops, the liveness probe runs and the "
                   "lens takes its hall-edge reference behind it (a lens that cannot reach its "
                   "edge is a motion fault, and no controller starts), the lens "
                   "finds the hall reference in five agreeing passes, the controller comes back in "
                   "loopback posture, and the head jogs 50 mm each way on X and Y with the "
-                  "accelerometer as the witness. The one prompt (the jogs are about to move) is "
-                  "answered Continue. The result carries the probe line, whose head-accel p2p must "
+                  "accelerometer as the witness. The jogs start from the head's home against the "
+                  "gantry stops, and the check asks for it first. The test starts only with X and "
+                  "Y referenced by a manual home (its precheck, the burns' own), and before the "
+                  "check starts it judges the head's place from /status as the burns do (the head "
+                  "within 0.05 mm of the stops that home declared). The prompt is answered \"The "
+                  "head is home\" on that judgment and on the check's own return of the head from "
+                  "its probe and lens reference (the probe's return leg); the controller start in "
+                  "between drops the reference, so nothing read after it can place the head. "
+                  "The next prompt (the jogs are about to move) is answered Continue. The result "
+                  "carries the probe line, "
+                  "whose head-accel p2p must "
                   "reach the moving threshold (the reading judged, not the probe's word), the "
                   "passes, and a witnessed reading for each jog; the controller must be back in its normal "
-                  "posture, and the kernel position counters must read what they read before: "
-                  "every move played to its end (the probe's return leg under the cooling "
-                  "engine's dead-man, the last jog under the controller stop).")
+                  "posture. The kernel position counters are logged before and after, not judged: "
+                  "the check's controller starts zero them (a start with the lens standing on its "
+                  "hall edge), so they cannot say where the head is, and the witnessed jogs and the "
+                  "probe's reading are what prove the moves played.")
 def check_motion(ctx):
+    from .setup_burns import head_at_home, HOME
     fc = ctx.forgectrl
+    # The head's place against the gantry stops on record before the check
+    # starts, the only place it can be judged: the check's controller start
+    # drops the reference before its question. Its probe and lens reference
+    # bring the head back to it (the probe's return leg).
+    head_at_home(ctx)
     before = read_position()
+
+    def on_prompt(p):
+        if p.get("id") == "home":
+            return HOME
+        return "Continue" if p.get("id") == "jogs" else None
+
     ctx.notice("The head moves 50 mm each way on X and on Y. Keep the bed clear.")
-    last = run_check(ctx, "motion", lambda p: "Continue" if p.get("id") == "jogs" else None, 420)
+    last = run_check(ctx, "motion", on_prompt, 420)
     ctx.clear_notice()
     r = last.get("result") or {}
     ctx.check(hw.probe_moved(r.get("probe")) is True,
@@ -306,10 +332,10 @@ def check_motion(ctx):
     ok = ctx.wait_for(lambda: (fc.get("/mode")[1] or {}).get("local") is False
                       and (fc.get("/mode")[1] or {}).get("controller") == "running", 90)
     ctx.check(ok is not None, "the controller is not back in its normal posture")
-    after = read_position()
-    if before is not None and after is not None:
-        ctx.check(all(abs(a - b) <= 2 for a, b in zip(after[:2], before[:2])),
-                  "the check lost motion: position %s before, %s after (steps)", before, after)
+    # Not judged: the check's controller starts zero the counters (the lens
+    # on its hall edge), so a head homed with manual offsets reads them
+    # before and zero after, with nothing lost.
+    ctx.log("motion: kernel counters %s before, %s after (steps)", before, read_position())
     ctx.log("motion: probe '%s', passes %s, rest %s, moves %s", r.get("probe"), r.get("z_passes"),
             r.get("rest"), {k: (v.get("p2p_lp_x"), v.get("p2p_lp_y")) for k, v in moves.items()})
 
@@ -317,8 +343,9 @@ def check_motion(ctx):
 @test("setup.check-lens", title="The lens travel check finds the stops and writes the window",
       subsystem="setup", kind="auto", est_min=4,
       covers=DARK_COVERS + [("forgectrl", "src/lensfind.*"), ("forgectrl", "src/lens.*"),
-                            ("forgectrl", "src/lenshome.*"), ("forgectrl", "src/accel.c"),
-                            ("forgectrl", "src/cool.c"), ("forgectrl", "src/super.c")],
+                            ("forgectrl", "src/lenshome.*"), ("forgectrl", "src/accel.*"),
+                            ("forgectrl", "src/cool.c"), ("forgectrl", "src/cool.h"),
+                            ("forgectrl", "src/super.c")],
       requires=["forgectrl.auth", "setup.check-motion"],
       description="POST /wiz/lens.travel/start: the controller stops, the lens takes its hall-edge "
                   "reference, the fans stop and the head accelerometer listens while the lens "
@@ -415,7 +442,7 @@ def check_lens(ctx):
 
 @test("setup.cloud-header-capture", title="The cloud header check takes one print's envelope",
       subsystem="setup", kind="operator", mode="grbl", est_min=8,
-      covers=DARK_COVERS + [("forgectrl", "src/super.c"),
+      covers=DARK_COVERS + [("forgectrl", "src/super.c"), ("forgectrl", "src/lenshome.*"),
                             ("python3-gfhardware", "gfhardware/machine.py"),
                             ("python3-gfhardware", "forgefirm-app/gfcloud.py"),
                             ("python3-gfhardware", "forgefirm-app/ffmachine.py")],

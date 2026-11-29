@@ -917,6 +917,39 @@ class BaselineModeTests(BaselineFixture, unittest.TestCase):
         self.assertLess(paths.index("/controller/stop"), paths.index("/diag/abort"))
         self.assertTrue(left["cool.armed"].action.startswith("restored"), left["cool.armed"])
 
+    def test_a_drain_and_a_cooling_phase_that_end_on_their_own_are_no_leftovers(self):
+        # The ring draining to a job's end reaches idle inside IDLE_S, and a
+        # cooldown with nothing armed or held ends inside COOL_IDLE_S: the
+        # machine finishing, nothing named and nothing stood down.
+        clock = self.clocked()
+        self.restarts()
+        t0 = clock.t
+
+        def on_get(path, q):
+            if path == "/status":
+                return 200, dict(self.fc.state["status"], state="stopping" if clock.t < t0 + 10 else "idle")
+            if path == "/cool/status":
+                return 200, {"phase": "cooldown" if clock.t < t0 + 60 else "idle", "armed": False, "hold": False}
+            return None
+        self.fc.on_get = on_get
+        bl, left = self.bl(), []
+        bl._state_side(left)
+        bl._cool_side(left)
+        self.assertEqual(left, [])
+        self.assertNotIn("/controller/stop", [p for p, _ in self.fc.posts])
+
+    def test_a_window_closed_at_its_one_re_read_is_not_named_under_an_abort(self):
+        # The pass before a run, aborted: the window seen armed is read again
+        # once all the same, and a window that reads closed is no safety
+        # finding and no stand-down.
+        self.clocked()
+        self.restarts()
+        self.fc.state["cool"] = {"phase": "idle", "armed": False, "hold": False}
+        bl, left = baseline.Baseline(self.lines.append, abort=lambda: True), []
+        bl._window(left, {"phase": "run", "armed": True, "hold": False})
+        self.assertEqual(left, [])
+        self.assertNotIn("/controller/stop", [p for p, _ in self.fc.posts])
+
     def test_a_job_still_moving_is_stood_down_before_anything_is_waited_on(self):
         # with a controller running, the motion is a job's: motion verified,
         # or the probe skipped (motors released), which /mode reports unverified
@@ -1734,15 +1767,61 @@ class BaselineModeTests(BaselineFixture, unittest.TestCase):
         self.fc.on_post = on_post
         return seen
 
-    def test_a_refused_switch_leaves_no_marker_for_the_next_start(self):
-        seen = self.nohunt_marker(refuse=True)
-        ok, detail = self.bl().switch_mode("cloud")
-        self.assertFalse(ok)
-        self.assertEqual(seen, [("/mode", {"controller": "cloud"}, True)])
-        self.assertFalse(os.path.exists(baseline.NOHUNT_MARKER))
+    def hunt_log(self, clock, after_s):
+        """The cloud client's log under the fake tree: a hunt's end line
+        lands after_s seconds of the clock from now (None: never)."""
+        log = os.path.join(self.tmp, "gfcloud.log")
+        with open(log, "w") as f:
+            f.write("2026-11-29T10:00:00 gfcloud[7] INFO an earlier line\n")
+        p = mock.patch.object(baseline, "GFCLOUD_LOG", log)
+        p.start()
+        self.addCleanup(p.stop)
+        if after_s is not None:
+            due = clock.t + after_s
 
-    def test_a_switch_to_cloud_starts_the_client_without_the_hunt(self):
+            def tick():
+                if clock.t >= due and not getattr(tick, "done", False):
+                    tick.done = True
+                    with open(log, "a") as f:
+                        f.write("2026-11-29T10:01:00 gfcloud[8] INFO machine:_run hunt [41]: "
+                                "finished with event \":completed\"\n")
+            clock.tick = tick
+        return log
+
+    def test_a_refused_switch_leaves_no_marker_for_the_next_start(self):
+        # in cloud mode, a client start under the marker that is refused
+        # takes the marker down; a switch from GRBL mode writes none
+        for found, marked in (("cloud", True), ("grbl", False)):
+            with self.subTest(found=found):
+                seen = self.nohunt_marker(refuse=True)
+                self.fc.state["mode"] = dict(self.fc.state["mode"], mode=found, controller="standby")
+                ok, detail = self.bl().switch_mode("cloud")
+                self.assertFalse(ok)
+                self.assertEqual(seen, [("/mode", {"controller": "cloud"}, marked)])
+                self.assertFalse(os.path.exists(baseline.NOHUNT_MARKER))
+
+    def test_a_switch_to_cloud_from_grbl_hunts_and_the_hunt_is_waited_out(self):
+        # GRBL -> cloud: no marker (forgectrl would take it down), and the
+        # switch returns only once the hunt's end is in the client's log; a
+        # hunt that never ends is said in the log, after HUNT_S
+        clock = self.clocked()
+        for after_s, waited in ((40, 40), (None, baseline.HUNT_S)):
+            with self.subTest(after_s=after_s):
+                lines = []
+                self.fc.state["mode"] = dict(self.fc.state["mode"], mode="grbl", controller="running")
+                seen = self.nohunt_marker()
+                self.hunt_log(clock, after_s)
+                t0 = clock.t
+                ok, detail = baseline.Baseline(lines.append).switch_mode("cloud")
+                self.assertTrue(ok, detail)
+                self.assertEqual(seen, [("/mode", {"controller": "cloud"}, False)])
+                self.assertGreaterEqual(clock.t - t0, waited)
+                self.assertEqual(any("did not end" in ln for ln in lines), after_s is None)
+
+    def test_a_cloud_client_started_in_cloud_mode_comes_up_without_the_hunt(self):
         seen = self.nohunt_marker()
+        self.cloud()
+        self.fc.state["mode"]["controller"] = "standby"
         ok, detail = self.bl().switch_mode("cloud")
         self.assertTrue(ok, detail)
         self.assertEqual(seen, [("/mode", {"controller": "cloud"}, True)])
@@ -1754,11 +1833,12 @@ class BaselineModeTests(BaselineFixture, unittest.TestCase):
         # and only then the mode switch.
         lines = []
         seen = self.nohunt_marker()
+        self.hunt_log(self.clocked(), 5)
         self.fc.state["settings"]["cloud_enabled"] = "0"
         ok, detail = baseline.Baseline(lines.append).switch_mode("cloud")
         self.assertTrue(ok, detail)
         self.assertEqual(seen[0], ("/settings", {"cloud_enabled": "1", "phrase": "I UNDERSTAND"}, False))
-        self.assertEqual(seen[1], ("/mode", {"controller": "cloud"}, True))
+        self.assertEqual(seen[1], ("/mode", {"controller": "cloud"}, False))
         self.assertTrue(any("cloud mode turned on for the test" in ln for ln in lines))
 
     def test_a_switch_to_grbl_sets_no_marker(self):
@@ -1770,15 +1850,20 @@ class BaselineModeTests(BaselineFixture, unittest.TestCase):
         self.assertEqual(seen, [("/mode", {"controller": "grbl"}, False)])
         self.assertFalse(os.path.exists(baseline.NOHUNT_MARKER))
 
-    def test_the_mode_handed_back_is_cloud_without_the_hunt(self):
+    def test_the_mode_handed_back_is_cloud_with_its_hunt_waited_out(self):
+        # the run found cloud mode and left it in GRBL mode: the switch back
+        # hunts, under no marker, and the hunt ends before the pass goes on
+        clock = self.clocked()
         seen = self.nohunt_marker()
         self.cloud()
         b = self.bl()
         cap = b.capture()                             # found in cloud
         self.fc.state["mode"] = dict(self.fc.state["mode"], mode="grbl")     # the run left it in grbl
+        self.hunt_log(clock, 30)
+        t0 = clock.t
         b.enforce("post", captured=cap)
-        self.assertEqual(seen[0], ("/mode", {"controller": "cloud"}, True))
-        self.assertFalse(os.path.exists(baseline.NOHUNT_MARKER))
+        self.assertEqual(seen[0], ("/mode", {"controller": "cloud"}, False))
+        self.assertGreaterEqual(clock.t - t0, 30)
 
     def test_a_standby_cloud_client_is_started_without_the_hunt(self):
         seen = self.nohunt_marker()

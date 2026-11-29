@@ -612,8 +612,9 @@ class FakeOS:
         os.close(fd)
         if fd != self.fd:
             return
-        for rel in ("thermal/heater_pwm", "thermal/tec_on", "head/measure_laser", "head/uv_led", "head/z_enable"):
+        for rel in ("thermal/heater_pwm", "thermal/tec_on", "head/measure_laser", "head/uv_led"):
             put(self.root, rel, "0")
+        put(self.root, "head/z_enable", "1")            # active low: the Z driver disabled
         put(self.root, "cnc/state", "idle")
         if self.lapse:
             lapses = os.path.join(self.root, "thermal", "heater_lapses")
@@ -629,7 +630,7 @@ class DeadmanDrillTests(ToolCase):
 
     RESTING = {"thermal/heater_pwm": "0", "thermal/tec_on": "0", "thermal/water_pump_on": "1",
                "thermal/exhaust_pwm": "0", "thermal/intake_pwm": "0", "head/measure_laser": "0",
-               "head/uv_led": "0", "head/z_enable": "0", "head/air_assist_pwm": "204", "head/white_led": "0"}
+               "head/uv_led": "0", "head/z_enable": "1", "head/air_assist_pwm": "204", "head/white_led": "0"}
 
     def deadman(self, busy=False, lapse=False, lapses="3"):
         mod = load("platform_drills.py")
@@ -909,6 +910,10 @@ class FakeFireKernel:
             self.run_t0 = None
         elif attr == "cnc/run":
             self.run_t0 = self.clock.t
+        elif attr == "cnc/resume" and 0 < int(val) < 424:
+            # as the kernel at 10 kHz and 125000 Hz/s: a forward lead shorter
+            # than the acceleration (424 bytes) is refused
+            raise OSError(errno.ERANGE, "lead shorter than the acceleration")
         elif attr == "cnc/stop" and self.state() == "underrun":
             self.idle_state = "idle"
 
@@ -1049,6 +1054,14 @@ class KernelDrillTests(ToolCase):
                 self.assertNotIn("0", k.latch_writes())
                 # K3's run was in flight, locked: it is not left playing
                 self.assertEqual(k.state(), "idle")
+
+    def test_k2_resumes_with_a_lead_the_kernel_takes(self):
+        # A forward lead shorter than the acceleration is refused (ERANGE):
+        # K2's resume must be one the kernel runs.
+        rc, k = self.drill("gate_a_kernel_drills.py", "K2")
+        leads = [int(v) for a, v in k.writes if a == "cnc/resume"]
+        self.assertEqual(len(leads), 1, leads)
+        self.assertGreaterEqual(leads[0], 424)
 
     def test_a_bad_reading_right_after_the_unlock_relocks_before_the_run(self):
         for name, kernel in (("the button latch clear", {"press_at": "unlock"}),
@@ -2017,8 +2030,11 @@ class LiveFireDrillTests(ToolCase):
         mod.sample_forgectrl = sample
         mod.post_ctrl = lambda action: (posted.append(action), (403, "forbidden"))[1]
         mod.panel_token, mod.get_json = (lambda: "tok"), (lambda path: {})
-        self.assertEqual(self.quiet(mod.drill_expstop, FakeDrillGrbl()), (1, None))
+        g = FakeDrillGrbl()
+        self.assertEqual(self.quiet(mod.drill_expstop, g), (1, None))
         self.assertEqual(posted, ["stop"])
+        # and the drill ends the job itself, at the refusal
+        self.assertEqual(g.sent[-1], mod.SOFT_RESET)
 
     def test_a_drill_that_stops_waiting_cancels_its_job(self):
         # The button waits 300 s, longer than a drill waits for its job's

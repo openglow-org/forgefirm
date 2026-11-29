@@ -303,6 +303,13 @@ class ProvenanceTests(unittest.TestCase):
         self.process(100, "usr/bin/forgectrl", ["/usr/bin/forgectrl"],
                      env=b"GF_PULSE_FD=3\0GF_REPORT_SECRET=x\0GFSINK=/dev/glowforge\0")
         self.assertTrue(self.clean())
+        # and what the GRBL controller sets for its homing runner (a read
+        # during a camera home sees it)
+        self.end(100)
+        self.process(100, "usr/bin/forgectrl", ["/usr/bin/forgectrl"],
+                     env=b"GFHOME_DEADLINE=1234.500\0GFHOME_PARK_HALF_STEPS=40\0GFHOME_TIMEOUT_S=90\0"
+                         b"GF_REPORT_SECRET=x\0")
+        self.assertTrue(self.clean())
 
     def test_an_executable_mapping_the_image_does_not_carry_is_not_clean(self):
         self.put("data/libpreload.so", b"elf")

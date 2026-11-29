@@ -32,8 +32,9 @@ from ..runner import Failed
 from .motion import kernel_start, check_kernel_returned, Watch
 
 _LASER_COVERS = [("grblhal-glowforge", "src/**"), ("kernel-module-glowforge", "**"),
-                 ("forgectrl", "src/super.c"), ("forgectrl", "src/cool.c"),
-                 ("forgectrl", "src/status.c"), ("forgectrl", "src/main.c")]
+                 ("forgectrl", "src/super.c"), ("forgectrl", "src/cool.c"), ("forgectrl", "src/btnres.*"),
+                 ("forgectrl", "src/status.c"), ("forgectrl", "src/main.c"),
+                 ("forgectrl", "src/lenshome.*")]
 
 
 ARM_CUE = ("LIVE FIRE. Eye protection on. Exhaust on. Extinguisher in reach. "

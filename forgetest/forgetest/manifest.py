@@ -196,10 +196,27 @@ HOST_TESTED = [
     # The data and run directories from the environment: the SSH flag in the
     # run directory, written and removed by POST /system/ssh.
     ("forgectrl", "src/paths.h", "forgectrl:tests/host_routes.sh", "forgectrl:.github/workflows/build.yml"),
-    # The one gate the test hooks are read through (the sysfs root, the switch
-    # device and the run directory, honored only in a host-test run): the
-    # daemon started with the hooks set and no gate ignores and names them.
+    # The data directory's override with a shell character is not taken.
+    ("forgectrl", "src/paths.h", "forgectrl:tests/settings_dir_test.c", "forgectrl:.github/workflows/build.yml"),
+    # The one gate the test hooks are read through (the sysfs and lens trees,
+    # the switch device and its word file, the pulse device, the run
+    # directory, the Grbl port, the CPU counters, honored only in a host-test
+    # run): the daemon started with the hooks set and no gate ignores and
+    # names them, and test_routes.py holds every read to the gate.
     ("forgectrl", "src/testhook.h", "forgectrl:tests/host_start.sh", "forgectrl:.github/workflows/build.yml"),
+    # The daemon's termination wait: a SIGTERM whose handler runs on another
+    # thread ends it.
+    ("forgectrl", "src/stopsig.*", "forgectrl:tests/stopsig_test.c", "forgectrl:.github/workflows/build.yml"),
+    # The stop signals held across a fork and default in the child: one
+    # that reaches a controller before its exec ends it there.
+    ("forgectrl", "src/stopsig.*", "forgectrl:tests/super_test.c", "forgectrl:.github/workflows/build.yml"),
+    # The children's descriptor close (close_range, and the loop where it
+    # is refused): nothing of the daemon's passes a package's exec.
+    ("forgectrl", "src/stopsig.*", "forgectrl:tests/extpkg_test.c", "forgectrl:.github/workflows/build.yml"),
+    # The daemon's init script: a stop that waits for the daemon, a restart
+    # that never runs two, a daemon whose wrapper is gone ended through its
+    # own stop, a fixed environment, a bounded kill.
+    ("forgectrl", "init/forgectrl.init", "forgectrl:tests/host_init.sh", "forgectrl:.github/workflows/build.yml"),
     # The first run in the page's order: the four documents at their hashes,
     # the press step breathing teal, the press taken as the acceptance, the
     # form steps through main.c's hooks; and the on-demand Extensions
@@ -220,6 +237,9 @@ HOST_TESTED = [
     # logger in its own file at its level, a stray tag in system/, the kern
     # facility in kernel/.
     ("forgectrl", "src/fflog.*", "forgectrl:tests/fflog_e2e.sh", "forgectrl:.github/workflows/build.yml"),
+    # The emitter sends on the socket it holds, under the lock a reconnect
+    # closes it under.
+    ("forgectrl", "src/fflog.*", "forgectrl:tests/fflog_test.c", "forgectrl:.github/workflows/build.yml"),
     # POST /job's multipart reader: the form's parts reach the runner's
     # start; a missing name, a $ line and a malformed boundary are refused
     # with nothing started.
@@ -249,22 +269,28 @@ HOST_TESTED = [
     # are of the sensors the cooling engine's catalog tests already judge).
     ("forgectrl", "src/senslog.*", "forgectrl:tests/host_start.sh", "forgectrl:.github/workflows/build.yml"),
     # The extension host, each part to the test that drives it (the
-    # freeze, the supervisor, the machine client and the groups stay with
-    # exthost.armed-freeze, which covers them).
+    # freeze, the supervisor, the machine client, the groups and the
+    # sandbox stay with exthost.armed-freeze, which covers them: the
+    # sandbox's proof on the board is the reference service's own look at
+    # its confinement; sandbox_test is its host test).
+    # The API: api_test.c, and run_test.py on the daemon as built.
     ("forgeext", "src/api.*", "forgeext:tests/api_test.c", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/caps.*", "forgeext:tests/caps_test.c", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/evfeed.*", "forgeext:tests/evfeed_test.c", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/holdkeep.*", "forgeext:tests/holdkeep_test.c", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/httpreq.*", "forgeext:tests/httpreq_test.c", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/manifest.*", "forgeext:tests/manifest_test.c", "forgeext:.github/workflows/build.yml"),
+    # The quotas: quota_test.c (also run as root in CI), and run_test.py.
     ("forgeext", "src/quota.*", "forgeext:tests/quota_test.c", "forgeext:.github/workflows/build.yml"),
-    ("forgeext", "src/sandbox.*", "forgeext:tests/sandbox_test.c", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/settings.*", "forgeext:tests/settings_test.c", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/state.*", "forgeext:tests/state_test.c", "forgeext:.github/workflows/build.yml"),
+    # The network rules: netrules_test.py, and lookups_test.c for the
+    # route table.
     ("forgeext", "src/netrules.*", "forgeext:tests/netrules_test.py", "forgeext:.github/workflows/build.yml"),
     # A package's page asking its own service (forgeext call).
     ("forgeext", "src/call.*", "forgeext:tests/sdk_test.py", "forgeext:.github/workflows/build.yml"),
-    # Archives in and refused, and the signed index.
+    # Archives in and refused, and the signed index: install_test.py, and
+    # run_test.py on the daemon as built.
     ("forgeext", "src/install.*", "forgeext:tests/install_test.py", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/pkg.*", "forgeext:tests/install_test.py", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/index.*", "forgeext:tests/install_test.py", "forgeext:.github/workflows/build.yml"),

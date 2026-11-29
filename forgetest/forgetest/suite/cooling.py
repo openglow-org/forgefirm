@@ -15,6 +15,7 @@ from ..catalog import test
 from .. import hw
 
 _COOL_COVERS = [("forgectrl", "src/cool*"), ("forgectrl", "src/diag.*"),
+                ("forgectrl", "src/btnres.*"), ("forgectrl", "src/picsnap.h"),
                 ("forgectrl", "src/led.*"),
                 ("forgectrl", "src/gates.*"), ("forgectrl", "src/airflow.*"),
                 ("forgectrl", "src/accel.*"),
@@ -24,6 +25,7 @@ _COOL_COVERS = [("forgectrl", "src/cool*"), ("forgectrl", "src/diag.*"),
                 ("kernel-module-glowforge", "src/thermal*"),
                 ("kernel-module-glowforge", "src/heater_lease.h"),
                 ("kernel-module-glowforge", "src/io.*"),
+                ("kernel-module-glowforge", "src/pwm_duty.h"),
                 ("kernel-module-glowforge", "src/pic*")]
 
 
@@ -104,7 +106,7 @@ CRASH_KEYS = ("cool_accel_x_alert", "cool_accel_y_alert", "cool_accel_abort")
 @test("cooling.fail-tier-stop", title="A fail-tier verdict ends the controller: CRASH stops motion, "
                                       "locks the laser, and the supervisor restarts the controller",
       subsystem="cooling", kind="live", mode="grbl", est_min=4,
-      covers=_COOL_COVERS + [("forgectrl", "src/super.*")],
+      covers=_COOL_COVERS + [("forgectrl", "src/super.*"), ("forgectrl", "src/lenshome.*")],
       requires=["motion.deadman"], actions=["button"],
       steps=["Bed clear, lid closed, 40 mm of free +X travel. Nothing fires: the job is dark (S0).",
              "Press the physical button when it lights white, once. The head moves and stops on "

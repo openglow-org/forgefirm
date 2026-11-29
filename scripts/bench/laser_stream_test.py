@@ -32,9 +32,10 @@ over TCP, then checks the dumps against the kernel feeder contract:
      shaped jobs), where the FIRE state of the previous cycle must not
      leak into the idle-gap pad bytes
  10. a power ladder fires every rung at the duty commanded for it: no
-     FIRE tick rides a duty that was never commanded (a run start resets
-     the hardware duty to ~100 %, so a fire bit reaching the stream
-     ahead of the rung's power byte would burn at full power), and the
+     FIRE tick rides a duty that was never commanded (a fire bit reaching
+     the stream ahead of the rung's power byte would fire at a duty left
+     from before it: the previous rung's, or the zero duty a run start
+     resets the hardware to), and the
      fire ticks divide evenly across the rungs, which is what fails if a
      rung's opening ticks carry the previous rung's duty
  11. under the density dose model no level ever reaches PWMSAR: every

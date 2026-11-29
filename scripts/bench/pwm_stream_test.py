@@ -60,7 +60,7 @@ def power(v):
 PAD = b'\x00'
 
 STREAM = (
-    PAD * TICK_HZ +                 # 1 s: shows the run-start 100% reset
+    PAD * TICK_HZ +                 # 1 s: shows the run-start reset to zero duty
     power(64) + PAD * (2 * TICK_HZ) +               # 50%
     power(32) + power(96) + PAD * (2 * TICK_HZ) +   # 25%; the 96 must be DROPPED
     power(96) + PAD * (2 * TICK_HZ) +               # 75% (applies after pads)
