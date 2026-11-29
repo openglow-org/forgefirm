@@ -6,8 +6,8 @@
 """The bench diagnostics page: registry of the bench tools and the
 subprocess runner behind the #bench tab.
 
-The registry lists every tool of scripts/bench (the README is the human
-index; this is the machine one) with its safety class and argument spec.
+The registry lists every tool of scripts/bench (the site's Bench page is
+the human index; this is the machine one) with its safety class and argument spec.
 A tool is runnable from the page once `ported` is set: the script is
 installed under the tool directory (/usr/share/forgetest/bench on the
 image, override FORGETEST_BENCH_DIR) and runs as a subprocess with the
@@ -346,8 +346,8 @@ TOOLS = [
 # python), the two lens stall drills and the bump-seek prototype. A lens
 # stall slips the lens stepper's rotor under full torque, and a bump seek
 # that misses the contact stalls the X motor at the rail once a segment,
-# so those run from the shell on the bench reference machine only
-# (scripts/bench/README.md).
+# so those run from the shell on the bench reference machine only (the
+# site's Bench page).
 NOT_TOOLS = ("gfbench.py", "lens_travel.py", "lens_stop_accel.py", "bump_seek.py")
 
 

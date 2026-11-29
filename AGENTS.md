@@ -28,8 +28,11 @@ contributor is welcome to read it too: it is the same set of rules.
 - Evaluate every change against the acceptance catalog in
   `forgetest/forgetest/suite/`. Does an existing test exercise the changed
   behavior? Does its `covers` map name the files you touched? If not, add or
-  widen one in the same change. The coverage lint
-  (`python3 -m forgetest.coverage --enforce`) is the floor.
+  widen one in the same change. The coverage lint is the floor: run
+  `python3 scripts/manifest-from-tree.py --out tree-manifest.json`, then
+  `python3 -m forgetest.coverage --manifest ../tree-manifest.json --enforce`
+  from `forgetest/`, as `forgetest-ci` does. Without `--manifest` it reads
+  the image's `/etc/forgefirm-manifest.json`.
 - The `SRCREV` of a component and the `PV` that moves with it live in
   `<recipe>-pin.inc` next to the recipe. Nothing else goes in that file. The
   image manifest keeps `*-pin.inc` out of the layer content hash. Thus a pin
@@ -56,8 +59,27 @@ contributor is welcome to read it too: it is the same set of rules.
   `forgectrl` panel, byte for byte. Land a UI change in `forgectrl` first.
   Push it and pin it. Only then push this repository.
 - The CI of `kernel-module-glowforge` cross-builds against the BSP from
-  `meta-openglow`. Push `meta-openglow` before a module change that needs a
-  BSP change.
+  `meta-openglow`, on the kernel of the meta-freescale commit that this
+  repository's kas lock names at the head of `master` (of `next` on
+  `next`). Push `meta-openglow`
+  before a module change that needs a BSP change.
+- The CI of `forgectrl` gets the image's `rsyslog.conf` and the ulfius
+  recipe from this repository at the head of `master` (of `next` on
+  `next`), unpinned. Push a change to either here before the `forgectrl`
+  change that needs it.
+- The CI of `forgeext` gets the image's rule file, `ffx.nft`, from this
+  repository the same way. Push a rule-file change here before the
+  `forgeext` change that matches it.
+- `forgetest-ci` builds `holds_wire_test` from the `forgectrl` and
+  `forgeext` pins: bump the two together. It reads the BSP recipes and
+  their pins from `meta-openglow` at the commit the kas lock names, so a
+  BSP pin bump reaches the coverage lint with the lock change that takes
+  it. The `python3-gfhardware` pin in `meta-openglow` moves with this
+  repository's `forgefirm-app-pin.inc`: `scripts/manifest-from-tree.py`
+  stops when the two differ and the app's pin file does not say why.
+- `catalog-ci` here and the check of `forgefirm-extensions-catalog` each
+  compare the extension key and the catalog's address with the other
+  repository: push the two together.
 
 ### Builds and images
 
@@ -161,6 +183,9 @@ base directory is not.
 | `kernel-module-glowforge` | `glowforge.ko`: the SDMA + EPIT pulse engine, the laser latch, the safety readbacks, the sensors. | `master` | GPL-2.0-or-later |
 | `python3-gfhardware` | The `gfhardware` hardware library and the cloud-mode applications in `forgefirm-app/`. | `master` | MIT, with one LGPL-2.1-or-later component |
 | `Glowforge-Utilities` | `gfutilities` on PyPI: the factory protocol and service layer that cloud mode uses. | `master` | MIT |
+| `forgeext` | The extension host: verifies, installs and runs extension packages in the image's sandbox and brokers their API calls; the author's tool `tools/ffx`, the kit, and the shared workflow the package repositories run. | `main` | MIT |
+| `forgefirm-extension-alignment`, `forgefirm-extension-automation` | OpenGlow's own extension packages, each in its own repository, built, signed and published through `forgeext`'s shared workflow. Not part of the image. | `main` | MIT |
+| `forgefirm-extensions-catalog` | OpenGlow's catalog of extension packages: a record for each listed version, the author keys, the withdrawals; its workflow signs and publishes the index. Not part of the image. | `main` | MIT |
 | `forgefirm-docs` | The documentation site. | `main` | CC BY-SA 4.0 |
 | `openglow-serial-adapter` | The USB-C serial-console adapter for the control board. | `main` | CC BY-NC-SA 4.0 |
 

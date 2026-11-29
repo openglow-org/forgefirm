@@ -45,7 +45,7 @@ KEY = "0123456789abcdef0123456789abcdef"
 
 
 class FakeFixture:
-    """The device's API, as fixture/README.md describes it."""
+    """The device's API, as the site's Bench page describes it."""
 
     def __init__(self, button_enabled=True, host="127.0.0.1", port=0):
         self.state = {"lid": "closed", "interlock": "closed", "button": "idle"}
