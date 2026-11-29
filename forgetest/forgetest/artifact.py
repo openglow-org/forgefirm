@@ -297,7 +297,7 @@ def to_markdown(art):
     lines.append("- Tests: %s total, %s satisfied (%s inherited), %s required"
                  % (cnt.get("total"), cnt.get("satisfied"), cnt.get("inherited"), cnt.get("required")))
     if art.get("unclean"):
-        lines.append("- Satisfied on a build that is not its pins as built (never a release's): %s"
+        lines.append("- Passed only on a modified build, which never counts for a release: %s"
                      % ", ".join("`%s`" % t for t in art["unclean"]))
     lines.append("")
     lines.append("| Test | Kind | Result | Run at | Campaign | Inherited | Other results |")
@@ -428,7 +428,7 @@ def verify(art, release_manifest, tests, catalog_hash, expect_machine=None):
                 prov = rec.get("provenance")
                 said = prov.get("why") if isinstance(prov, dict) else None
                 said = [str(w) for w in said[:3]] if isinstance(said, list) else []
-                why.append("recorded on a build that is not its pins as built (%s)"
+                why.append("recorded on a modified build (%s)"
                            % ("; ".join(said) or "no usable provenance recorded"))
             fp = t.fingerprint(release_manifest)
             row["fingerprint"] = fp
