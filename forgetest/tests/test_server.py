@@ -183,11 +183,11 @@ class ServerTests(unittest.TestCase):
         st, d = self.call("GET", "/nope")
         self.assertEqual(st, 404)
 
-    def test_01b_the_daemon_listens_on_the_loopback(self):
-        """The page hands its token to whoever reads it, so the daemon is
-        reached from the machine itself or through SSH, never from the LAN."""
+    def test_01b_the_daemon_listens_on_every_address(self):
+        """On the dev image the page is reached from the LAN: the daemon
+        listens on every address unless FORGETEST_HOST names one."""
         os.environ.pop("FORGETEST_HOST", None)
-        self.assertTrue(ipaddress.ip_address(forgetest_main.parse_args([]).host).is_loopback)
+        self.assertTrue(ipaddress.ip_address(forgetest_main.parse_args([]).host).is_unspecified)
 
     def test_02_run_pass_opens_campaign(self):
         st, d = self.call("GET", "/state")
