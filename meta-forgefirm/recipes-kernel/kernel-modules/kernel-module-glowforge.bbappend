@@ -21,3 +21,9 @@ do_deploy[vardeps] += "FORGEFIRM_MANIFEST_NAME SRCREV SRC_URI EXTERNALSRC forgef
     forgefirm_manifest_tree forgefirm_manifest_worktree forgefirm_manifest_blob_id \
     forgefirm_manifest_git forgefirm_manifest_checkout_dirty forgefirm_manifest_installed forgefirm_manifest_write"
 addtask deploy after do_install before do_build
+
+# The debug-kernel image's module carries the fault-injection attribute
+# (cnc/inject_fault) for the stepper fault-path drill. No release image and
+# no normal dev image gets it: only a build with FORGEFIRM_KERNEL_DEBUG = "1"
+# (kas/forgefirm-glowforge-debug.yml).
+EXTRA_OEMAKE:append = "${@' GF_FAULT_INJECT=1' if (d.getVar('FORGEFIRM_KERNEL_DEBUG') or '').strip() == '1' else ''}"
