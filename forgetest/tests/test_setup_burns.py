@@ -95,7 +95,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(list(t.actions), ["button"])
         self.assertEqual(list(t.hands), ["scrap"])
         self.assertFalse(t.fixture_runnable(("button", "lid", "interlock")))
-        self.assertIs(t.precheck, setup_burns.head_referenced)
+        self.assertIsNone(getattr(t, "precheck", None))   # a campaign starts at home: no manual home asked
         self.assertEqual(list(t.requires),
                          ["forgectrl.auth", "setup.check-motion", "laser.emission-witness", "setup.check-lens"])
 
@@ -350,7 +350,7 @@ class BurnRunTests(unittest.TestCase):
         # the head's place on record before the start, judged at the stops: X0 Y0 with no offset
         self.assertEqual(run.evidence["head_at_start"],
                          {"pos": {"x": 0.0, "y": 0.0, "z": 0.0}, "homed_axes": 7, "home_source": "manual",
-                          "judged": True, "stops": {"x": 0.0, "y": 0.0}})
+                          "manual": True, "stops": {"x": 0.0, "y": 0.0}})
         # the witnesses read from here at every poll: each at its peak
         seen = run.evidence["emission_seen"]
         self.assertEqual((seen["laser_on_max"], seen["hv_max"]), (118, 431))
@@ -478,7 +478,7 @@ class BurnRunTests(unittest.TestCase):
         self.assert_found()
         self.fake.state["status"]["pos"] = {"x": -5.0, "y": -3.0, "z": 0.0}
         run = self.run_test("setup.focus")
-        self.assertTrue(run.evidence["head_at_start"]["judged"])
+        self.assertTrue(run.evidence["head_at_start"]["manual"])
         self.assertEqual(self.daemon.order, ["laser.focus"])
         # The offsets cleared after that home leave its reference as it is:
         # the stops are still X-5 Y-3, and the head at X0 Y0 still fails
@@ -509,23 +509,25 @@ class BurnRunTests(unittest.TestCase):
         self.assertIn("home anchor", str(cm.exception))
         self.assertEqual(self.daemon.order, ["laser.focus", "laser.focus"])
 
-    def test_an_unreferenced_head_starts_no_burn(self):
-        # A fresh controller's counters-only position places nothing, and
-        # the burn is lit: the precheck refuses the start, and a reference
-        # dropped after it (a controller start) fails the run before any
-        # burn starts or a controller lever is touched.
+    def test_an_unreferenced_head_burns_only_where_the_controller_started(self):
+        # X and Y not referenced by a manual home (the controller's startup
+        # home): the head's home is X0 Y0, where the controller started. A
+        # head 12.5 mm from it fails before any burn starts or a controller
+        # lever is touched; the head at X0 Y0 burns.
         self.fake.state["status"].update({"homed": False, "homed_axes": 4, "home_source": "startup",
                                           "pos": {"x": 12.5, "y": 0.0, "z": 0.0}})
-        t = catalog.load_suite()["setup.focus"]
-        self.assertIn("not referenced by a manual home", t.cannot_start())
+        self.anchor("0.000 0.000 0.000 4 startup")
         with self.assertRaises(Failed) as cm:
             self.run_test("setup.focus")
-        self.assertIn("not referenced by a manual home", str(cm.exception))
-        self.assertEqual(self.run.evidence["head_at_start"]["judged"], False)
+        self.assertIn("not at its home", str(cm.exception))
+        self.assertEqual(self.run.evidence["head_at_start"]["manual"], False)
         self.assertEqual(self.daemon.order, [])
         self.assertEqual(self.daemon.lever_posts(), [])
-        self.fake.state["status"].update({"homed": True, "homed_axes": 7, "home_source": "manual"})
-        self.assertIsNone(t.cannot_start())
+        self.assert_found()
+        self.fake.state["status"]["pos"] = {"x": 0.0, "y": 0.0, "z": 0.0}
+        run = self.run_test("setup.focus")
+        self.assertNotIn("stops", run.evidence["head_at_start"])
+        self.assertEqual(self.daemon.order, ["laser.focus"])
 
     def test_a_burn_the_test_itself_never_saw_fails_and_still_restores(self):
         # The burn's result reports a lit burn, and the test's own reads

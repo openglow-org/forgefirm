@@ -43,12 +43,13 @@ BURN_COVERS = [("forgectrl", "src/wizlive.*"), ("forgectrl", "src/wizrun.h"),
                ("grblhal-glowforge", "src/glowforge_io.*")]
 
 # Every burn asks first that the gantry stops are installed and the head
-# is at its home against them; the bench's head stands there, and every
-# burn's tail brings it back. head_at_home reads the head's place from
-# /status before the wizard starts and judges it, within HOME_TOL_MM,
-# against the stops as the manual home that references X and Y declared
-# them (its home anchor): X0 Y0 for a home with no manual home offset,
-# minus manual_home_x and manual_home_y for a home made with them.
+# is at its home; a campaign starts with the head there, and every burn's
+# tail brings it back. head_at_home reads the head's place from /status
+# before the wizard starts and judges it, within HOME_TOL_MM, at its home:
+# with X and Y referenced by a manual home, the stops as that home declared
+# them (its home anchor), X0 Y0 for a home with no manual home offset and
+# minus manual_home_x and manual_home_y for a home made with them;
+# otherwise X0 Y0, where the controller started.
 HOME = "The head is home"
 HOME_TOL_MM = 0.05
 HOME_OFFSET_KEYS = ("manual_home_x", "manual_home_y")
@@ -133,36 +134,20 @@ def referenced(status):
     return isinstance(axes, int) and (axes & 3) == 3 and (status or {}).get("home_source") == "manual"
 
 
-def head_referenced():
-    """Precheck: the head's place can be judged before the burn. The burn
-    draws twelve lit lines from wherever the head stands, and only a manual
-    home that references X and Y places the head against the gantry stops;
-    a controller started since then has dropped that reference. The test
-    cannot make the home: it needs the head pushed against the stops."""
-    try:
-        st = hw.Forgectrl().status()
-    except hw.HwError as e:
-        return "forgectrl unreachable: %s" % e
-    if not referenced(st):
-        return ("X and Y are not referenced by a manual home (homed_axes %s, home_source %s): the head's "
-                "place against the gantry stops cannot be judged before a lit burn"
-                % (st.get("homed_axes"), st.get("home_source")))
-    return None
-
-
 def head_at_home(ctx):
     """The head's place on record before the wizard starts, read from
     /status under the campaign's own controller: the wizard restarts the
-    controller before its home prompt, and a fresh controller drops the
-    X/Y reference, so a read at that prompt places nothing. X and Y must
-    be referenced by a manual home (the precheck asks the same at the
-    start; a controller started since then dropped it), and the head is
-    judged within HOME_TOL_MM against the gantry stops, where the wizard
-    draws from, as that home declared them (anchor_stops): X0 Y0 for a
-    home with no offset, and minus manual_home_x and manual_home_y for a
+    controller before its home prompt, so a read at that prompt places
+    nothing. The burn is lit and draws from wherever the head stands, so
+    the head is judged within HOME_TOL_MM of its home, and a head off it
+    starts nothing. With X and Y referenced by a manual home, its home is
+    the gantry stops as that home declared them (anchor_stops): X0 Y0 for
+    a home with no offset, and minus manual_home_x and manual_home_y for a
     home made with them, which moves the head to X0 Y0, that far in front
-    of the stops. Unreferenced, nothing starts: the burn is lit, and the
-    head's place is the machine's to show."""
+    of the stops. Otherwise its home is X0 Y0, where the controller
+    started: a campaign starts with the head at home, and every test hands
+    it back there, so a head that has moved since the controller started
+    is off its home."""
     fc = ctx.forgectrl
     read = {}
 
@@ -178,24 +163,26 @@ def head_at_home(ctx):
     pos = read.get("pos") or {}
     axes = read.get("homed_axes")
     source = read.get("home_source")
-    judged = referenced(read)
+    manual = referenced(read)
     rec = ctx.evidence["head_at_start"] = {"pos": pos, "homed_axes": axes, "home_source": source,
-                                           "judged": judged}
-    ctx.check(judged, "X and Y are not referenced by a manual home (homed_axes %s, home_source %s, pos %s): "
-              "the head's place against the gantry stops cannot be judged, and the burn is not started",
-              axes, source, pos)
-    found = anchor_stops()
-    ctx.check(found is not None, "the home anchor (%s) does not read as the manual home /status reports: the "
-              "gantry stops cannot be placed before the burn", baseline.ANCHOR_PATH)
-    stops = rec["stops"] = {"x": found[0], "y": found[1]}
+                                           "manual": manual}
+    if manual:
+        found = anchor_stops()
+        ctx.check(found is not None, "the home anchor (%s) does not read as the manual home /status reports: "
+                  "the gantry stops cannot be placed before the burn", baseline.ANCHOR_PATH)
+        home = rec["stops"] = {"x": found[0], "y": found[1]}
+        where = "the gantry stops, as the manual home that references X and Y declared them"
+    else:
+        home = {"x": 0.0, "y": 0.0}
+        where = "X0 Y0, where the controller started (X and Y not referenced by a manual home)"
     x, y = pos.get("x"), pos.get("y")
     at_home = (isinstance(x, (int, float)) and isinstance(y, (int, float))
-               and abs(x - stops["x"]) <= HOME_TOL_MM and abs(y - stops["y"]) <= HOME_TOL_MM)
-    ctx.check(at_home, "the head is not at its home against the gantry stops: /status reads pos %s with X "
-              "and Y referenced by a manual home that declared the stops at X%.2f Y%.2f; %s", pos, stops["x"],
-              stops["y"], "" if at_home else home_offset_remedy(ctx))
-    ctx.log("the head is home on record: pos %s, X and Y referenced by a manual home, the stops at X%.2f Y%.2f",
-            pos, stops["x"], stops["y"])
+               and abs(x - home["x"]) <= HOME_TOL_MM and abs(y - home["y"]) <= HOME_TOL_MM)
+    ctx.check(at_home, "the head is not at its home: /status reads pos %s, and its home is %s, at X%.2f Y%.2f%s",
+              pos, where, home["x"], home["y"],
+              ("; " + home_offset_remedy(ctx)) if manual and not at_home else
+              "" if at_home else "; bring the head home and start the controller there")
+    ctx.log("the head is home on record: pos %s, its home %s, at X%.2f Y%.2f", pos, where, home["x"], home["y"])
 
 
 def preview_ok(ctx, wid):
@@ -377,10 +364,8 @@ def focus_window_ok(ctx, r, before):
       subsystem="setup", kind="live", mode="grbl", est_min=10,
       covers=BURN_COVERS,
       requires=["forgectrl.auth", "setup.check-motion", "laser.emission-witness", "setup.check-lens"],
-      actions=["button"], hands=["scrap"], precheck=head_referenced,
-      steps=["The gantry stops installed and the head at its home against them, referenced by a manual "
-             "home (the test does not start without one). Start this test on its own right after the "
-             "manual home: a test before it in a queue that restarts the controller drops the home. "
+      actions=["button"], hands=["scrap"],
+      steps=["The gantry stops installed and the head at home, where the campaign starts. "
              "A fresh flat scrap "
              "of wood about 3 mm (1/8 in) thick and at least 78 x 68 mm (3.1 x 2.7 in), pushed into "
              "the back-left corner of the cut area: as far left as it goes, its top edge at the top "
@@ -391,11 +376,12 @@ def focus_window_ok(ctx, r, before):
              "the button again at the arm, as the page asks.",
              "Nothing else: the test answers every prompt itself and puts back the setting the "
              "burn writes."],
-      description="The focus burn as a fresh head runs it. It starts only with X and Y referenced "
-                  "by a manual home, and before anything starts the head's place is read from "
-                  "/status, recorded, and judged against the gantry stops (where that home declared "
-                  "them: X0 Y0, or minus the manual_home_x and manual_home_y it read); a head that "
-                  "is unreferenced by then, or off the stops, fails before any start. The "
+      description="The focus burn as a fresh head runs it. Before anything starts the head's "
+                  "place is read from /status, recorded, and judged at its home: with X and Y "
+                  "referenced by a manual home, the gantry stops where that home declared them "
+                  "(X0 Y0, or minus the manual_home_x and manual_home_y it read); otherwise X0 Y0, "
+                  "where the controller started, since a campaign starts with the head at home and "
+                  "every test hands it back there. A head off its home fails before any start. The "
                   "edge setting is cleared, so the burn starts from the bench reference's edge, "
                   "while the lens window stays the one the Lens travel check wrote (or the "
                   "fallback). POST "
