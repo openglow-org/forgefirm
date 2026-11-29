@@ -5,9 +5,9 @@
 
 """HTTP: the page, the JSON API, and the access rules.
 
-The daemon listens on the loopback (__main__.py): the page embeds the
-token, so a client that can read the page can do anything the page does,
-and only the machine itself and an SSH session reach it. On top of that,
+The daemon listens on every address of the machine (__main__.py), on the
+dev image only: the page embeds the token, so a client that can read the
+page can do anything the page does. On top of that,
 access follows forgectrl's panel (auth.c): the Host header must be an
 address literal or localhost (no DNS names - the rebinding vehicle), a
 cross-site Sec-Fetch-Site is refused, an Origin must itself be a literal,

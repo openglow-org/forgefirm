@@ -5,11 +5,13 @@
 
 """forgetest daemon entry point.
 
-  python3 -m forgetest [--port 8090] [--host 127.0.0.1] [--manifest PATH]
+  python3 -m forgetest [--port 8090] [--host ::] [--manifest PATH]
 
-The listener is the loopback: the page carries the token every write
-needs, so only the machine itself and an SSH session reach it (a login
-with `ssh -L 8090:127.0.0.1:8090`, then http://127.0.0.1:8090/).
+The listener is every address of the machine, IPv4 and IPv6: the bench
+opens http://<the machine's address>:8090/. The page carries the token
+every write needs, so anyone who can reach the page can drive the tool; it
+runs on the dev image only, where root's SSH takes no password either.
+--host 127.0.0.1 keeps it on the loopback.
 
 One daemon runs at a time: each takes an exclusive lock on the file beside
 the takeover marker (FORGETEST_MARKER, default /run/forgetest.active, so
@@ -35,7 +37,10 @@ from . import server as _server
 from .log import Log, data_dir
 from .runner import Runner, configure_journal, marker_path
 
-LOOPBACK = "127.0.0.1"
+# Every address, IPv4 and IPv6 (a dual-stack socket): the bench reaches the
+# page on the machine's LAN address. The dev image only; root's SSH there
+# takes no password either.
+LISTEN_ALL = "::"
 # The daemon's lock, beside the takeover marker on /run (a tmpfs): one
 # daemon at a time, whatever address or port each would listen on. Held
 # from before the runner is made until the process ends.
@@ -62,7 +67,7 @@ def hold_lock(path):
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(prog="forgetest")
     ap.add_argument("--port", type=int, default=int(os.environ.get("FORGETEST_PORT") or 8090))
-    ap.add_argument("--host", default=os.environ.get("FORGETEST_HOST") or LOOPBACK)
+    ap.add_argument("--host", default=os.environ.get("FORGETEST_HOST") or LISTEN_ALL)
     ap.add_argument("--manifest", default=None)
     ap.add_argument("--version", action="version", version="forgetest %s" % VERSION)
     return ap.parse_args(argv)

@@ -38,5 +38,46 @@ class ReportsArrivingTests(unittest.TestCase):
                 forgectrl.reports_arriving(self.ctx, self.ctx.forgectrl)
 
 
+class _ScriptedDaemon:
+    """forgectrl as forgectrl.auth's oversize step sees it: the post's
+    outcome and the status after it."""
+
+    def __init__(self, post, status=200):
+        self.post_outcome = post
+        self.status = status
+
+    def post(self, path, **kw):
+        if isinstance(self.post_outcome, Exception):
+            raise self.post_outcome
+        return self.post_outcome, {}
+
+    def get(self, path, **kw):
+        if isinstance(self.status, Exception):
+            raise self.status
+        return self.status, {}
+
+
+class OversizeRefusedTests(unittest.TestCase):
+    """The oversize step passes a 403 or a request ended unanswered, with
+    the daemon serving after it, and nothing else."""
+
+    def run_step(self, post, status=200):
+        return forgectrl.oversize_refused(helpers.JudgeCtx(), _ScriptedDaemon(post, status), size=16)
+
+    def test_a_refusal_or_a_request_ended_unanswered_passes(self):
+        self.assertEqual(self.run_step(403), 403)
+        ended = hw.HwError("forgectrl POST /settings: <urlopen error [Errno 32] Broken pipe>")
+        self.assertEqual(self.run_step(ended), "ended")
+        reset = hw.HwError("forgectrl POST /settings: <urlopen error [Errno 104] Connection reset by peer>")
+        self.assertEqual(self.run_step(reset), "ended")
+
+    def test_an_accepted_body_a_dead_daemon_or_one_not_serving_after_fails(self):
+        ended = hw.HwError("forgectrl POST /settings: <urlopen error [Errno 32] Broken pipe>")
+        refused = hw.HwError("forgectrl POST /settings: <urlopen error [Errno 111] Connection refused>")
+        for post, status in ((200, 200), (refused, 200), (ended, 500), (403, 502)):
+            with self.assertRaises(Failed, msg="post %r, status %r" % (post, status)):
+                self.run_step(post, status)
+
+
 if __name__ == "__main__":
     unittest.main()

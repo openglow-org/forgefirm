@@ -47,6 +47,38 @@ def reports_arriving(ctx, fc, reads=REPORT_READS, apart=2 * REPORT_PERIOD_S):
     return ages
 
 
+# What a request ended with no answer looks like to the client: the daemon
+# closed the connection while the body was still being sent, or before its
+# answer. A refused connection is not one: nothing listens.
+_ENDED_UNANSWERED = ("Broken pipe", "Errno 32", "Connection reset", "Errno 104",
+                     "Remote end closed connection", "RemoteDisconnected")
+OVERSIZE_BYTES = 4 * 1024 * 1024
+
+
+def oversize_refused(ctx, fc, size=OVERSIZE_BYTES):
+    """An oversized unauthenticated body is refused and the daemon keeps
+    serving. The form field passes forgectrl's field cap, so the request
+    ends either with a 403 or with no answer at all (the image's ulfius ends
+    a request whose field passes the cap without answering, main.c), and
+    then GET /status must answer 200. Returns what the post got: its status,
+    or "ended" for a request ended with no answer."""
+    big = b"ui_units=mm&pad=" + (b"x" * size)
+    try:
+        st, _ = fc.post("/settings", data=big, auth=False,
+                        headers={"Content-Type": "application/x-www-form-urlencoded"})
+        got = st
+    except Exception as e:  # noqa: BLE001 - hw.HwError carries the socket's words
+        text = str(e)
+        got = "ended" if any(w in text for w in _ENDED_UNANSWERED) else "error: " + text
+    ctx.log("POST /settings (no token, %d MiB body) -> %s", len(big) // (1024 * 1024), got)
+    ctx.check(got in (403, "ended"),
+              "an oversized unauthenticated body -> %s, expected 403 or the request ended unanswered", got)
+    st, _ = fc.get("/status")
+    ctx.log("GET /status after the oversized body -> %s", st)
+    ctx.check(st == 200, "the daemon did not survive an oversized body (%s)", st)
+    return got
+
+
 def lan_ip():
     """The board's own non-loopback IPv4 (the address a LAN client would
     use), or None."""
@@ -113,22 +145,11 @@ def auth(ctx):
     ctx.check(st in (400, 403), "POST /update/upload without a token -> %s", st)
 
     # An oversized body from an unauthenticated client must not be
-    # accumulated in memory before the token check. The framework buffers
-    # every POST body ahead of the callback, and its default is no limit,
-    # so without a ceiling this is a way to take the daemon and any job
-    # with it from the network, unauthenticated. The body here is far over
-    # the cap; what matters is that the daemon answers and is still
-    # serving afterwards, having refused the write.
-    big = b"ui_units=mm&pad=" + (b"x" * (4 * 1024 * 1024))
-    st, body = fc.post("/settings", data=big, auth=False,
-                       headers={"Content-Type": "application/x-www-form-urlencoded"})
-    ev["oversize_body_status"] = st
-    ctx.log("POST /settings (no token, %d MiB body) -> %s", len(big) // (1024 * 1024), st)
-    ctx.check(st == 403, "an oversized unauthenticated body -> %s, expected 403", st)
-    st, body = fc.get("/status")
-    ev["alive_after_oversize"] = st
-    ctx.log("GET /status after the oversized body -> %s", st)
-    ctx.check(st == 200, "the daemon did not survive an oversized body (%s)", st)
+    # accumulated in memory before the token check, or it is a way to take
+    # the daemon and any job with it from the network, unauthenticated.
+    # The body here is far over the cap; the daemon refuses it and is still
+    # serving afterwards.
+    ev["oversize_body"] = oversize_refused(ctx, fc)
 
     # origin checks (read endpoint, so only the origin layer decides)
     st, body = fc.get("/status", headers={"Host": "evil.example.net"})

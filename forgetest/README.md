@@ -1,6 +1,6 @@
 # forgetest - the ForgeFIRM release acceptance tool
 
-The daemon behind port 8090 on the dev image's loopback (reached over SSH): runs the
+The daemon behind port 8090 on the dev image (every address of the machine): runs the
 acceptance catalog against the machine, keeps the append-only result log,
 decides which results still apply to the image that is running, exports
 the release artifact `scripts/release.sh` gates on, and serves the bench
