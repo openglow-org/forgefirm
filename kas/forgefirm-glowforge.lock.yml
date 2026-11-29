@@ -11,4 +11,4 @@ overrides:
     meta-freescale-distro:
       commit: b9d6a5d9931922558046d230c1f5f4ef6ee72345
     meta-openglow:
-      commit: 8b992bcd75b7d03df031835ab21bdcdb2532065c
+      commit: c84e7a6cfd7e398f6cb2a8ecbd5b390a96bc95d0
