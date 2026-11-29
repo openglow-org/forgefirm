@@ -50,8 +50,9 @@ BUILT_PHRASES = ("warm up: holding", "cool down: holding", "warm up: skipped", "
                  "motion [", "print [")
 # Phrases that are not the app's: forgetest's own log, a line prefix of
 # the log format rather than a message, or a line of forgectrl's log (the
-# engine's effective-limits line, judged from its own file).
-NOT_APP = ("PASS", "gfcloud", "[", "effective limits: coolant ceiling", "header")
+# engine's effective-limits line and the crash watch's HEAD CRASH SIGNAL,
+# each judged from forgectrl's own file).
+NOT_APP = ("PASS", "gfcloud", "[", "effective limits: coolant ceiling", "header", "HEAD CRASH SIGNAL")
 
 PLACEHOLDER = re.compile(r"%(?:\([^)]*\))?[-+ #0]*\d*(?:\.\d+)?[sdifrxXeEgGcu]|%%")
 
