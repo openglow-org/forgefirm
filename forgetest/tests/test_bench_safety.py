@@ -1255,6 +1255,190 @@ class KernelDrillTests(ToolCase):
         self.assertEqual([c for c in ran if "rmmod" in c or "modprobe" in c], [])
 
 
+class FakeFaultKernel(FakeFireKernel):
+    """The stepper fault path of the debug-kernel module as
+    fault_inject_drill.py drives it, on FakeFireKernel's clock and latch: a
+    run plays its bytes at 10 kHz and the X counter follows their steps
+    (bit 0 a step, bit 1 set = -X); a write of a line's number to
+    cnc/inject_fault logs the injection, latches the line's bit and, from
+    any state but "fault", stops the run into "fault" and logs the stop
+    (cnc_fault_inject, fault_tasklet_fn); a line ignored_faults masks
+    answers EPERM; an enable recovers "fault" to idle with the bits cleared
+    (cnc_cmd_enable); a halt is refused in "fault". stop_comes=False: the
+    state reads "fault" but a run's bytes play on. laser_after_inject: the
+    LASER_ON readback reads 1 from the first injection on. stuck_back: a
+    run toward -X counts no step, so the head never comes back."""
+
+    def __init__(self, clock, stop_comes=True, laser_after_inject=False, stuck_back=False):
+        super().__init__(clock, read_s=0.0002, fire_follows=False)
+        self.stop_comes, self.laser_after_inject, self.stuck_back = stop_comes, laser_after_inject, stuck_back
+        self.x, self.run_x0, self.cum = 4000, 4000, [0]
+        self.fault, self.triggered, self.ignored, self.injected = False, 0, 0, False
+        self.attrs = {"cnc/motor_lock": "15", "cnc/step_freq": "28160", "cnc/x_mode": "32"}
+        self.log = []
+
+    def pos(self):
+        if self.run_t0 is None:
+            return self.x
+        return self.run_x0 + self.cum[min(self.length, int(self.t() * self.TICK))]
+
+    def stop_run(self):
+        self.x, self.run_t0 = self.pos(), None
+
+    def state(self):
+        if self.run_t0 is not None and self.t() >= self.length / self.TICK:
+            self.stop_run()
+        if self.fault:
+            return "fault"
+        return "running" if self.run_t0 is not None else "idle"
+
+    def load(self, data):
+        self.length, n, self.cum = len(data), 0, [0]
+        for b in data:
+            if not b & 0x80 and b & 1 and not (b & 2 and self.stuck_back):
+                n += -1 if b & 2 else 1
+            self.cum.append(n)
+
+    def rd(self, attr):
+        if attr in ("cnc/laser_on", "cnc/laser_on_sampled") and self.laser_after_inject and self.injected:
+            return "1"
+        mine = {"cnc/faults": lambda: str(self.triggered), "cnc/ignored_faults": lambda: str(self.ignored)}
+        if attr in mine or attr in self.attrs:
+            self.clock.t += self.read_s
+            return mine[attr]() if attr in mine else self.attrs[attr]
+        return super().rd(attr)
+
+    def wr(self, attr, val):
+        if attr == "cnc/inject_fault":
+            line = int(val)
+            if line > 2:
+                raise OSError(errno.EINVAL, "no such line")
+            if self.ignored & (1 << line):
+                raise OSError(errno.EPERM, "masked")
+            self.log.append("glowforge-cnc: fault injection: stepper fault line %d" % line)
+            fresh = not self.triggered & (1 << line)
+            self.triggered |= 1 << line
+            self.injected = True
+            halts = self.state() != "fault"
+            if halts and self.stop_comes and self.run_t0 is not None:
+                self.stop_run()
+            self.fault = True
+            if fresh:
+                self.log.append("glowforge-cnc: driver fault %d" % line)
+            if halts:
+                self.log.append("glowforge-cnc: critical fault occurred: emergency stop")
+        elif attr == "cnc/enable":
+            if self.state() == "fault":
+                self.fault, self.triggered = False, 0
+        elif attr == "cnc/halt":
+            if self.state() == "fault":
+                raise OSError(errno.EPERM, "not permitted in this state")
+            if self.run_t0 is not None:
+                self.stop_run()
+        elif attr == "cnc/run":
+            if self.state() != "idle":
+                raise OSError(errno.EPERM, "not idle")
+            self.run_t0, self.run_x0 = self.clock.t, self.x
+        elif attr == "cnc/ignored_faults":
+            self.ignored = int(val)
+        elif attr in self.attrs:
+            self.attrs[attr] = str(val)
+        else:
+            return super().wr(attr, val)
+        self.writes.append((attr, str(val)))
+
+    def sh(self, cmd):
+        """debug_kernel_drills.sh as the drill's kernel log window uses it:
+        a mark to /dev/kmsg, and dmesg."""
+        if "/dev/kmsg" in cmd:
+            self.log.append(cmd.split('"')[1])
+        return types.SimpleNamespace(stdout="\n".join(self.log) if cmd == "dmesg" else "", returncode=0)
+
+    def install(self, mod):
+        """The kernel behind the drill and the gate_a module it borrows the
+        pulse device and the sysfs helpers from."""
+        kernel = self
+
+        class Dev:
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def open(self, path, flags, *a):
+                kernel.opened += 1
+                return 99
+
+            def write(self, fd, data):
+                kernel.load(data)
+                return len(data)
+
+            def lseek(self, fd, pos, how):
+                if kernel.state() == "running":
+                    raise OSError(errno.EPERM, "running")
+                return pos
+
+            def close(self, fd):
+                kernel.closed += 1
+                kernel.closed_unlocked += not kernel.locked
+        for m in (mod, mod.gate_a):
+            m.rd, m.wr, m.os, m.time = self.rd, self.wr, Dev(), self.clock
+            m.rd_pos = lambda: (self.pos(), 0, 0, 0, 0)
+        mod.gate_a.fcntl = types.SimpleNamespace(flock=lambda fd, op: None, LOCK_EX=2, LOCK_UN=8)
+        mod.kmsg.sh = self.sh
+        mod.arming_processes = lambda: []      # the page's takeover: forgectrl is stopped
+        return mod
+
+
+@unittest.skipUnless(os.name == "posix" and POSIX_SIGNALS, "the drill imports fcntl and sets POSIX signals")
+class FaultInjectDrillTests(ToolCase):
+    """fault_inject_drill.py on a fake kernel with the module's stepper
+    fault path: a fault that stops the run, dark, on the line's bit and the
+    kernel log, with the head returned, passes; a fault that does not stop
+    the run, a laser readback of 1, and a head that does not come back each
+    fail the drill, and the drill still hands the machine back locked."""
+
+    def drill(self, **kernel):
+        """One run of the drill's main toward +X: (exit status, the kernel,
+        {check: pass} from its JSON record)."""
+        root = tempfile.mkdtemp(dir=self.tmp)
+        put(root, "cnc/inject_fault", "")
+        data = tempfile.mkdtemp(dir=self.tmp)
+        mod = load("fault_inject_drill.py")
+        k = FakeFaultKernel(Clock(), **kernel)
+        k.install(mod)
+        set_argv(self, ["fault_inject_drill.py", "--dir", "+x"])
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP):
+            signal.signal(sig, signal.SIG_DFL)
+        with mock.patch.dict(os.environ, {"GF_SYSFS_ROOT": root + os.sep, "FORGETEST_BENCH_DATA": data}), \
+                mock.patch.object(mod.baseline, "ANCHOR_PATH", os.path.join(self.tmp, "no-anchor")):
+            rc, err = self.quiet(mod.main)
+        self.assertIsNone(err)
+        with open(glob.glob(os.path.join(data, "fault_inject_drill-*.json"))[0]) as f:
+            checks = {c["check"]: c["pass"] for c in json.load(f)["checks"]}
+        # every way out: the latch locked last, the device let go, the kernel not left playing
+        self.assertEqual((k.latch_writes()[-1], k.closed, k.closed_unlocked), ("1", 1, 0))
+        self.assertNotEqual(k.state(), "running")
+        return rc, k, checks
+
+    def test_a_fault_that_stops_the_run_dark_with_the_head_returned_passes(self):
+        rc, k, checks = self.drill()
+        self.assertEqual([c for c, ok in checks.items() if not ok], [])
+        self.assertEqual(rc, 0)
+        self.assertEqual([v for a, v in k.writes if a == "cnc/inject_fault"], ["0", "0", "1", "2"])
+        self.assertEqual((k.pos(), k.state(), k.triggered, k.ignored), (4000, "idle", 0, 0))
+        self.assertEqual((k.attrs["cnc/motor_lock"], k.attrs["cnc/step_freq"]), ("15", "28160"))
+
+    def test_the_drill_fails_without_the_stop_a_dark_readback_or_the_head_returned(self):
+        for kernel, failed in (({"stop_comes": False}, "line 0: the position stops advancing"),
+                               ({"laser_after_inject": True}, "line 0: the laser readbacks read 0 at every sample"),
+                               ({"stuck_back": True}, "hand-back: the head where it started")):
+            with self.subTest(**kernel):
+                rc, k, checks = self.drill(**kernel)
+                self.assertEqual(rc, 1)
+                self.assertIs(checks.get(failed), False, "the drill did not fail %r" % failed)
+                if "stuck_back" not in kernel:
+                    self.assertEqual(k.pos(), 4000, "the head was not returned after the failure")
+
+
 class FakeBus:
     """os as accel_fast.py uses it for the head bus: the bus opens to a
     fake descriptor, a read moves the clock 10 ms and returns zeros, and the
