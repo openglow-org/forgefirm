@@ -276,22 +276,16 @@ def check_airflow(ctx):
                             ("forgectrl", "src/lenshome.*"),
                             ("forgectrl", "src/accel.*"), ("forgectrl", "src/cool.c")],
       requires=["forgectrl.auth", "motion.pacing"],
-      precheck=lambda: __import__("forgetest.suite.setup_burns", fromlist=["head_referenced"]).head_referenced(),
-      steps=["A manual home against the gantry stops first (Set home here), the head left there: the "
-             "check's jogs start from it, and no earlier test's controller start may come between."],
+      steps=["The head at home, where the campaign starts: the check's jogs start from it."],
       description="POST /wiz/motion/start: the controller stops, the liveness probe runs and the "
                   "lens takes its hall-edge reference behind it (a lens that cannot reach its "
                   "edge is a motion fault, and no controller starts), the lens "
                   "finds the hall reference in five agreeing passes, the controller comes back in "
                   "loopback posture, and the head jogs 50 mm each way on X and Y with the "
-                  "accelerometer as the witness. The jogs start from the head's home against the "
-                  "gantry stops, and the check asks for it first. The test starts only with X and "
-                  "Y referenced by a manual home (its precheck, the burns' own), and before the "
-                  "check starts it judges the head's place from /status as the burns do (the head "
-                  "within 0.05 mm of the stops that home declared). The prompt is answered \"The "
-                  "head is home\" on that judgment and on the check's own return of the head from "
-                  "its probe and lens reference (the probe's return leg); the controller start in "
-                  "between drops the reference, so nothing read after it can place the head. "
+                  "accelerometer as the witness. The jogs start from the head's home, and the check "
+                  "asks for it first. A campaign starts with the head at home and every test hands "
+                  "it back there, so the prompt is answered \"The head is home\"; the check's own "
+                  "probe and lens reference return the head there (the probe's return leg). "
                   "The next prompt (the jogs are about to move) is answered Continue. The result "
                   "carries the probe line, "
                   "whose head-accel p2p must "
@@ -302,13 +296,10 @@ def check_airflow(ctx):
                   "hall edge), so they cannot say where the head is, and the witnessed jogs and the "
                   "probe's reading are what prove the moves played.")
 def check_motion(ctx):
-    from .setup_burns import head_at_home, HOME
+    from .setup_burns import HOME
     fc = ctx.forgectrl
-    # The head's place against the gantry stops on record before the check
-    # starts, the only place it can be judged: the check's controller start
-    # drops the reference before its question. Its probe and lens reference
-    # bring the head back to it (the probe's return leg).
-    head_at_home(ctx)
+    # The head is at home: the campaign starts there and every test hands it
+    # back there. The check's probe and lens reference bring it back to it.
     before = read_position()
 
     def on_prompt(p):

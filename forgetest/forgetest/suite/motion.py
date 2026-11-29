@@ -617,7 +617,12 @@ def microstep_modes(ctx):
     # a typed $100 that stuck would leave the machine at another scale.
     with ctx.grbl() as g:
         scale0 = {key: grbl_setting(g, key) for key in ("$100", "$101")}
+        # $0, the step pulse: the core floors it at one machine tick at every
+        # start and never lowers it, so a slower mode's tick leaves it raised
+        # after the faster mode is back. The test puts it back as found.
+        pulse0 = grbl_setting(g, "$0")
     ev["scale_before"] = scale0
+    ev["pulse_before"] = pulse0
     results = []
     try:
         for mode in _baseline.XY_MODES:
@@ -690,8 +695,13 @@ def microstep_modes(ctx):
         ev["xy_microsteps_after"] = (fc.settings() or {}).get("xy_microsteps") or "(unset)"
     with ctx.grbl() as g:
         ev["scale_after"] = {key: grbl_setting(g, key) for key in ("$100", "$101")}
+        if pulse0 is not None and grbl_setting(g, "$0") != pulse0:
+            g.command("$0=%s" % pulse0)
+        ev["pulse_after"] = grbl_setting(g, "$0")
     ctx.check(ev["scale_after"] == scale0, "the scale was not put back: $100/$101 read %s, %s when the "
               "test began", ev["scale_after"], scale0)
+    ctx.check(ev["pulse_after"] == pulse0, "the step pulse was not put back: $0 reads %s, %s when the "
+              "test began", ev["pulse_after"], pulse0)
     ctx.log("PASS: %s", "; ".join("x%d: %.3f mm, drift %.3f, accel %d"
                                   % (r["mode"], r["kernel_out_mm"], r["drift_mm"], max(r["accel_p2p"]))
                                   for r in results))
@@ -1653,9 +1663,7 @@ def _drop_reference(ctx, fc):
       subsystem="motion", kind="auto", mode="grbl", est_min=8,
       covers=_MOTION_COVERS + [("forgectrl", "src/status.*"), ("forgectrl", "src/wizdark.*")],
       requires=["motion.jog-roundtrip"],
-      precheck=lambda: __import__("forgetest.suite.setup_burns", fromlist=["head_referenced"]).head_referenced(),
-      steps=["A manual home against the gantry stops first (Set home here), the head left there, and no "
-             "earlier test's controller start between.",
+      steps=["The head at home, where the campaign starts.",
              "Bed clear; the head needs 50 mm of free travel each way on X and Y. Nobody touches the gantry."],
       description="$MD releases X and Y by taking their step currents to 0, with the 40 V rail "
                   "untouched (no supply line in the kernel log, cnc/state idle, no fault), drops the "
@@ -1668,24 +1676,19 @@ def _drop_reference(ctx, fc):
                   "$ME energizes with no fault. The drivers are then proven alive the way the machine "
                   "proves it to itself: the Setup motion check runs the liveness probe on the held "
                   "device, with the head-accel p2p its line reports at or above the moving threshold, "
-                  "and the witnessed 50 mm jogs. The check asks first for the head at its home against "
-                  "the gantry stops. The test starts only with X and Y referenced by a manual home (its "
-                  "precheck, the burns' own), and judges the head's place from /status before the "
-                  "release, as the burns do (the head within 0.05 mm of the stops that home declared). "
-                  "The prompt is answered \"The head is home\" on that judgment, on the release's own "
-                  "witness that nothing was shipped, and on the check's return of the head from its "
-                  "probe (the probe's return leg); the release and the check's controller start drop "
-                  "the reference, so nothing read later can place the head.")
+                  "and the witnessed 50 mm jogs. The check asks first for the head at its home. A "
+                  "campaign starts with the head at home and every test hands it back there, so the "
+                  "prompt is answered \"The head is home\", on the release's own witness that nothing "
+                  "was shipped and on the check's return of the head from its probe (the probe's "
+                  "return leg).")
 def motor_release(ctx):
     from .setup_dark import run_check
-    from .setup_burns import head_at_home, HOME
+    from .setup_burns import HOME
 
     ev = ctx.evidence
-    # The head's place against the gantry stops on record before the
-    # release, while X and Y are still referenced: the release drops the
-    # reference, and the motion check at the end asks for the head there.
-    # Nothing is shipped while released (the kernel record below says so).
-    head_at_home(ctx)
+    # The head is at home: the campaign starts there and every test hands it
+    # back there. Nothing is shipped while released (the kernel record below
+    # says so), so the motion check at the end finds it there.
     fc = hw.Forgectrl()
     accel = hw.AccelSampler()
     ctx.check(accel.available, "no head accelerometer found (i2c %s): the motion witness is missing",

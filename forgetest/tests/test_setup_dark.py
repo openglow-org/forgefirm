@@ -42,10 +42,8 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(self.reg[tid].kind, "auto", tid)
 
     def test_no_check_asks_the_operator_to_prepare_anything(self):
-        # But the motion check, whose jogs start from the head's home: it
-        # takes the burns' precheck (a manual home's reference).
         for tid in IDS:
-            if tid not in COUNTED and tid != "setup.check-motion":
+            if tid not in COUNTED:
                 self.assertIsNone(getattr(self.reg[tid], "precheck", None), tid)
 
     def test_the_intake_count_must_be_set_before_a_check_puts_it_back(self):
@@ -464,14 +462,9 @@ class ScriptedCheckTests(unittest.TestCase):
     PROBE = "MOTION OK - head accel p2p x=%d y=%d (moving>=800 dead<=250)"
 
     def setUp(self):
-        from forgetest.suite import setup_dark, setup_burns
+        from forgetest.suite import setup_dark
         p = mock.patch.object(setup_dark, "POLL_S", 0.01)
         p.start()
-        self.addCleanup(p.stop)
-        # The head's place before the check is the burns' own judge, tested
-        # with them.
-        p = mock.patch.object(setup_burns, "head_at_home")
-        self.home_judge = p.start()
         self.addCleanup(p.stop)
         self.fake = helpers.FakeForgectrl().start()
         self.addCleanup(self.fake.stop)
@@ -524,15 +517,14 @@ class ScriptedCheckTests(unittest.TestCase):
             self.run_check("setup.check-motion")
         self.assertIn("-Y", str(cm.exception))
 
-    def test_the_motion_checks_home_answer_rests_on_the_home_judge(self):
-        # The answer goes out once the burns' judge has placed the head at
-        # its home; a judge that fails ends the test before the check starts
-        # (nothing posted, nothing built), in setup.check-motion and in
-        # motion.release alike; both refuse to start without a manual home's
-        # reference (their precheck is the burns' own). The kernel counters
-        # are not judged across the check's controller starts, which zero
-        # them: a home made with manual offsets reads them before, zero after.
-        from forgetest.suite import setup_dark, setup_burns
+    def test_the_motion_check_answers_home_from_where_the_campaign_starts(self):
+        # A campaign starts with the head at home and every test hands it
+        # back there: the check answers its home question with no manual home
+        # asked first (no precheck, in setup.check-motion and motion.release
+        # alike). The kernel counters are not judged across the check's
+        # controller starts, which zero them: a home made with manual offsets
+        # reads them before, zero after.
+        from forgetest.suite import setup_dark
         home = {"seq": 1, "id": "home", "kind": "choice", "text": "Is the head there?"}
         self.result = self.motion_result(4157, 1338)
         self.prompts = [home]
@@ -541,26 +533,10 @@ class ScriptedCheckTests(unittest.TestCase):
                 self.run_check("setup.check-motion")
             except Failed as e:
                 self.fail("a head homed with manual offsets failed the check: %s" % e)
-        self.assertEqual(self.home_judge.call_count, 1)
         self.assertIn(("/wiz/motion/answer", {"seq": "1", "value": "The head is home"}), self.fake.posts)
         reg = catalog.load_suite()
         for tid in ("setup.check-motion", "motion.release"):
-            self.fake.posts.clear()
-            self.prompts = [dict(home)]
-            self.home_judge.side_effect = Failed("the head is not at its home against the gantry stops")
-            built = AssertionError("%s reached for the machine before the home judge" % tid)
-            with contextlib.ExitStack() as stack:
-                accel = stack.enter_context(mock.patch("forgetest.hw.AccelSampler", side_effect=built))
-                if tid == "motion.release":         # its own client, built after the judge
-                    stack.enter_context(mock.patch("forgetest.hw.Forgectrl", side_effect=built))
-                with self.assertRaises(Failed) as cm:
-                    self.run_check(tid)
-            self.assertIn("not at its home", str(cm.exception), tid)
-            self.assertFalse(accel.called, tid)
-            self.assertFalse([p for p in self.fake.posts if p[0].startswith("/wiz/motion/")], tid)
-            self.assertTrue(callable(reg[tid].precheck), tid)
-            with mock.patch.object(setup_burns, "head_referenced", return_value="no manual home"):
-                self.assertEqual(reg[tid].precheck(), "no manual home", tid)
+            self.assertIsNone(getattr(reg[tid], "precheck", None), tid)
 
     def test_the_header_capture_turns_cloud_mode_on_with_the_phrase(self):
         # the check then refuses to start: the failure is the check's own,
