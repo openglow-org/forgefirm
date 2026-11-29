@@ -210,9 +210,20 @@ def fail_tier_stop(ctx):
         ev["result"]["after_session"] = {k: cs.get(k) for k in ("verdict", "fire_ok", "attention")}
         ctx.check(cs.get("verdict") == "ACK" and cs.get("fire_ok") is False,
                   "the crash fault does not block the next job: %s", cs)
-        red = hw.button_pulses()
-        ev["result"]["button_pulses"] = red
-        ctx.check(red[0] and not red[1] and not red[2], "the button is not flashing red: %s", red)
+        # The red flash is the engine's, put back on its 1 Hz pass over
+        # whatever wrote across it (led.c led_keep); the new controller's
+        # start writes the lamp dark once, so the flash is judged over three
+        # of the engine's passes, not at one instant.
+        seen = []
+
+        def red_flash():
+            p = hw.button_pulses()
+            seen[:] = p
+            return bool(p[0]) and not p[1] and not p[2]
+        red_s = ctx.wait_for(red_flash, 3)
+        ev["result"]["button_pulses"] = list(seen)
+        ev["result"]["red_flash_s"] = red_s
+        ctx.check(red_s is not None, "the button is not flashing red within 3 s: %s", seen)
         st, _ = fc.post("/cool/attention/ack")
         ctx.check(st == 200, "the acknowledgment was refused: %s", st)
         freed = ctx.wait_for(lambda: _cool(fc).get("verdict") == "OK", 5)

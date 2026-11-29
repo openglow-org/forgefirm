@@ -104,6 +104,21 @@ class FailTierStopJudgeTests(unittest.TestCase):
         self.button = ((255, 1800), (255, 1800), (255, 1800))
         self.assertJudged("not flashing red")
 
+    def test_a_red_flash_the_engine_puts_back_on_its_next_pass_passes(self):
+        # The new controller's start writes the lamp dark once; the engine
+        # puts its flash back on its next 1 Hz pass, inside the judged span.
+        self.button = ((0, 0),) * 3
+
+        def polled(ctx, cond, timeout, poll=0.25):
+            for i in range(3):
+                if cond():
+                    return float(i)
+                self.leds(RED)                  # the engine's next pass
+            return None
+        with mock.patch.object(helpers.JudgeCtx, "wait_for", polled):
+            ctx = self.judge()
+        self.assertEqual(ctx.evidence["result"]["red_flash_s"], 1.0)
+
     def test_an_acknowledge_refused_not_freeing_or_leaving_the_button_lit_fails(self):
         self.ack_status = 409
         self.assertJudged("the acknowledgment was refused")
