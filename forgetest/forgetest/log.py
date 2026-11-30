@@ -15,8 +15,7 @@ One JSON object per line under the data directory (default
                (campaign.with_lost_runs)
   result      {"campaign","test","result","fingerprint","start","manifest_sha",
                "image","duration_s","evidence","answers","log","message",
-               "needs_disposition","not_run","fixture_error","not_recorded",
-               "charges"}   ("start": the place of the run's start record;
+               "not_run","fixture_error","not_recorded","charges"}   ("start": the place of the run's start record;
                "not_run": an ERROR before the test ran; "not_recorded": the
                bare ERROR of a run whose result the log could not take;
                "charges": safety leftover records the log refused, which
@@ -24,14 +23,11 @@ One JSON object per line under the data directory (default
   invalidate  {"reason"}       manual invalidate-all (full campaign required)
   reset       {"reason"}       explicit campaign reset
   leftover    {"campaign","test","fingerprint","found_before", "found_after"
-               or "found_during","leftovers","message","needs_disposition",
-               "safety"}   what a pass found, charged to a test: a leftover
-               on the laser's safety state ("safety": true) by the safety
-               rule, written as it is read; any other found before a run,
-               to the test that passed just before it (runner.py)
-  disposition {"test","fingerprint","reason"}   the operator's answer to a
-               FAIL or ERROR, or a leftover, that blocks its fingerprint
-               (campaign.py)
+               or "found_during","leftovers","message","safety"}   what a
+               pass found, charged to a test: a leftover on the laser's
+               safety state ("safety": true) by the safety rule, written as
+               it is read; any other found before a run, to the test that
+               passed just before it (runner.py)
   export      {"artifact_sha256","authorized","campaign"}
 
 Every record carries "t" (type), "ts" (UTC, ISO 8601, seconds), "seq"

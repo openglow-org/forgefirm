@@ -415,7 +415,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
             r = self.runner_with(helpers.make_test("v.a", [("forgectrl", "src/ui.c")], fn=lambda ctx: post.append(1)))
             fin = self.finish(r, "v.a")
         rec = self.last()[-1]
-        self.assertEqual((fin["result"], rec["needs_disposition"]), ("ERROR", True))
+        self.assertEqual(fin["result"], "ERROR")
         self.assertNotIn("post", rec["evidence"]["baseline"])           # the pass did not finish
 
     def test_the_laser_found_unlocked_before_a_run_stops_it_and_charges_the_run_before(self):
@@ -426,11 +426,9 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         rec = self.last()[-1]
         self.assertEqual((fin["result"], rec.get("not_run"), self.ran), ("ERROR", True, []))
         self.assertEqual(rec["evidence"]["baseline"]["charged"], "v.a")
-        self.assertNotIn("needs_disposition", rec)          # the run judged nothing
         self.assertEqual(hw.sysfs_read("cnc/laser_latch"), "1")
-        self.assertEqual([(x["test"], x["needs_disposition"], x["safety"]) for x in self.last("leftover")],
-                         [("v.a", True, True)])
-        self.assertEqual(r.state()[0]["tests"]["v.a"]["reason"], "disposition")
+        self.assertEqual([(x["test"], x["safety"]) for x in self.last("leftover")], [("v.a", True)])
+        self.assertFalse(r.state()[0]["tests"]["v.a"]["satisfied"])
 
     def test_laser_on_found_before_a_run_stops_it(self):
         r = self.two()
@@ -451,8 +449,8 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         self.assertEqual([(x["test"], x.get("safety", False)) for x in charged], [("v.a", False)])
         self.assertEqual([x["item"] for x in charged[0]["leftovers"]], ["cnc/motor_lock"])
         st = r.state()[0]["tests"]
-        self.assertEqual((st["v.a"]["satisfied"], st["v.a"]["reason"], st["v.b"]["satisfied"]),
-                         (False, "disposition", True))
+        self.assertEqual((st["v.a"]["satisfied"], st["v.a"]["leftover"]["safety"], st["v.b"]["satisfied"]),
+                         (True, False, True))
 
     def charged_after(self, between, a=None):
         """v.a runs, then `between(r)`, then motor_lock is left at 15 and v.b
@@ -621,7 +619,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
                 fin = self.finish(r, "v.b")
                 self.assertEqual((fin["result"], self.last()[-1].get("not_run")), ("ERROR", True))
                 self.assertEqual(self.charged_safety(), [("v.a", True)])
-                self.assertEqual(r.state()[0]["tests"]["v.a"]["reason"], "disposition")
+                self.assertFalse(r.state()[0]["tests"]["v.a"]["satisfied"])
 
     def test_a_safety_finding_is_in_the_log_before_the_pass_waits_on_anything(self):
         # forgetest dies inside v.b's pass, right after the latch was read
@@ -637,14 +635,14 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(self.charged_safety(), [("v.a", True)])
         r = self.runner_with(*r.tests())                        # the restart
-        self.assertEqual(r.state()[0]["tests"]["v.a"]["reason"], "disposition")
+        self.assertFalse(r.state()[0]["tests"]["v.a"]["satisfied"])
 
     def test_an_aborted_run_whose_pass_after_it_finds_the_latch_fails(self):
         r = self.runner_with(helpers.make_test("v.a", [("forgectrl", "src/ui.c")],
                                                fn=lambda ctx: (self.unlocks(ctx), ctx.run.abort())))
         fin = self.finish(r, "v.a")
         rec = self.last()[-1]
-        self.assertEqual((fin["result"], rec["needs_disposition"]), ("FAIL", True))
+        self.assertEqual(fin["result"], "FAIL")
         self.assertEqual([(x["test"], x["safety"], "found_after" in x) for x in self.last("leftover")],
                          [("v.a", True, True)])
 
@@ -696,7 +694,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
                 charged = self.last("leftover")
                 self.assertEqual(set((x["test"], x["safety"]) for x in charged), {("v.a", True)})
                 self.assertEqual(set(i["item"] for x in charged for i in x["leftovers"]), {"cool.armed", "laser_latch"})
-                self.assertEqual(r.state()[0]["tests"]["v.a"]["reason"], "disposition")
+                self.assertFalse(r.state()[0]["tests"]["v.a"]["satisfied"])
 
     def test_an_aborted_rerun_whose_client_arms_in_the_pass_after_it_fails(self):
         self.on_a_machine()
@@ -705,7 +703,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         self.assertEqual(self.finish(r, "v.a")["result"], "PASS")
         aborting.append(1)                                  # the rerun's print is still loading at the Abort
         fin = self.finish(r, "v.a")
-        self.assertEqual((fin["result"], self.last()[-1]["needs_disposition"]), ("FAIL", True))
+        self.assertEqual(fin["result"], "FAIL")
 
     def test_a_bench_tools_pass_after_it_charges_the_newest_run_with_the_lasers_safety_state(self):
         # the client v.a left unlocks during a read-only tool: the tool's own
@@ -746,10 +744,8 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
                 self.refusing(lambda rec: rec.get("t") == "leftover")
                 self.assertEqual(case(r)["result"], result)
                 self.assertEqual((self.last("leftover"), [c["test"] for c in self.last()[-1]["charges"]]), ([], ["v.a"]))
-                self.assertEqual(r.state()[0]["tests"]["v.a"]["reason"], "disposition")
-                # where the result stands, the charge stands: a disposition
-                # alone does not bring v.a's older PASS back
-                self.assertTrue(r.dispose("v.a", "the client was left running")[0])
+                # where the result stands, the charge stands: v.a's older
+                # PASS no longer counts
                 self.assertFalse(r.state()[0]["tests"]["v.a"]["satisfied"])
 
     def test_a_silence_while_waiting_out_a_cooldown_before_a_run_charges_nobody(self):
@@ -1074,7 +1070,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         self.finish(r, "v.b")
         bare = self.last()[-1]
         self.assertEqual((bare.get("not_recorded"), [c["test"] for c in bare.get("charges") or []]), (True, ["v.a"]))
-        self.assertEqual(r.state()[0]["tests"]["v.a"]["reason"], "disposition")
+        self.assertFalse(r.state()[0]["tests"]["v.a"]["satisfied"])
 
     def test_a_safety_record_the_log_refuses_once_goes_in_at_the_end_of_the_pass(self):
         r = self.two()
@@ -1090,7 +1086,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
                                                fn=lambda ctx: (self.unlocks(ctx), ctx.run.abort())))
         with mock.patch.object(runner.Runner, "_safety_found", side_effect=RuntimeError("no record")):
             fin = self.finish(r, "v.a")
-        self.assertEqual((fin["result"], self.last()[-1]["needs_disposition"]), ("FAIL", True))
+        self.assertEqual(fin["result"], "FAIL")
 
     def test_a_safety_finding_is_charged_to_the_newest_run_not_an_older_one(self):
         r = self.two()
@@ -1159,14 +1155,13 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         self.assertEqual((fin["result"], self.last()[-1].get("not_run"), ran), ("ERROR", True, []))
 
     def test_an_artifact_built_from_a_log_with_a_safety_leftover_is_refused_by_the_gate(self):
-        # answered, with no newer PASS: an artifact built from the real log
+        # with no newer PASS: an artifact built from the real log
         # that claims v.a's PASS anyway is refused, by what the export
         # carries of the leftover
         r = self.two()
         self.finish(r, "v.a")
         self._attr("cnc/interlock_circuit", "37")
         self.finish(r, "v.b")
-        self.assertTrue(r.dispose("v.a", "the client was left running")[0])
         st, recs = r.state()
         passed = [x for x in recs if x.get("t") == "result" and x.get("test") == "v.a"][-1]
         st["tests"]["v.a"] = dict(st["tests"]["v.a"], satisfied=True, status="inherited",
@@ -1185,7 +1180,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         fin = self.aborted_in_the_pass(r)
         self.assertEqual((fin["result"], self.ran), ("ABORTED", []))
         self.assertEqual([(x["test"], x["safety"]) for x in self.last("leftover")], [("v.a", True)])
-        self.assertEqual(r.state()[0]["tests"]["v.a"]["reason"], "disposition")
+        self.assertFalse(r.state()[0]["tests"]["v.a"]["satisfied"])
 
     # -- what the fixture holds, and a fixture that answers badly ----------
     class Holder:
@@ -1256,7 +1251,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         r = self.runner_with(helpers.make_test("v.a", [("forgectrl", "src/ui.c")], fn=fails_unlocked))
         self.finish(r, "v.a")
         rec = self.last()[-1]
-        self.assertEqual((rec["result"], rec["needs_disposition"]), ("FAIL", True))
+        self.assertEqual(rec["result"], "FAIL")
         self.assertEqual(hw.sysfs_read("cnc/laser_latch"), "1")
         self.assertIn("fixture", self.post(rec))
 
@@ -1276,8 +1271,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         self.refusing(lambda rec: rec.get("t") == "result" and "evidence" in rec)
         fin = self.finish(r, "v.a")
         rec = self.last()[-1]
-        self.assertEqual((fin["result"], rec["result"], rec["needs_disposition"], rec["not_recorded"]),
-                         ("ERROR", "ERROR", True, True))
+        self.assertEqual((fin["result"], rec["result"], rec["not_recorded"]), ("ERROR", "ERROR", True))
         self.assertFalse(r.busy())
         self.assertFalse(r.state()[0]["tests"]["v.a"]["satisfied"])
 
@@ -1294,7 +1288,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         self.assertEqual(self.finish(r, "v.b")["result"], "ERROR")
         r = self.runner_with(*r.tests())                       # a restart, the log taking records again
         st = r.state()[0]
-        self.assertEqual((st["tests"]["v.b"]["reason"], st["campaign"]), ("disposition", None))
+        self.assertEqual((st["tests"]["v.b"]["satisfied"], st["campaign"]), (False, None))
         self.assertTrue(st["tests"]["v.b"]["last"]["lost"])     # no result record to link to
         self.assertFalse(r.export()[0])
         # the run before the next one never ended: nothing is charged to v.a
@@ -1303,8 +1297,7 @@ class RunVerdictTests(MachineFixture, unittest.TestCase):
         self.assertEqual(self.last("leftover"), [])
         self.assertTrue(r.reset("the disk was full")[0])
         self.assertTrue(r.export()[0])
-        # answered, and run again: the lost run sits where it started
-        self.assertTrue(r.dispose("v.b", "the disk was full")[0])
+        # run again: the lost run sits where it started
         self.finish(r, "v.b")
         self.assertTrue(r.state()[0]["tests"]["v.b"]["satisfied"])
 

@@ -20,8 +20,8 @@
 # catalog in this source tree - the same code the bench ran - and requires
 # the recorded PASS to match. Inherited results must not be core tests, every
 # recorded PASS must come after the last invalidate-all in the bench's log,
-# and no FAIL or ERROR on a test's fingerprint may stand without a
-# disposition. Exit 0 = authorized, 1 = refused, 2 = usage/load error or an
+# and after every FAIL, ERROR and laser-safety leftover on its fingerprint.
+# Exit 0 = authorized, 1 = refused, 2 = usage/load error or an
 # artifact that is not one. release.sh dies on anything but 0.
 import argparse
 import json

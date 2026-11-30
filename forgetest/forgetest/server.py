@@ -36,8 +36,6 @@ Routes
   POST /abort
   POST /invalidate {reason}
   POST /reset {reason}
-  POST /disposition {test, reason}   answer the FAIL or ERROR that blocks
-                            a test's fingerprint
   POST /export              build, sign with the bench key and save the
                             artifact; refused while a run is in progress
 """
@@ -323,9 +321,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200 if ok else 400, {"ok": ok, "message": msg})
             elif path == "/reset":
                 ok, msg = r.reset(str(body.get("reason", "")))
-                self._send(200 if ok else 409, {"ok": ok, "message": msg})
-            elif path == "/disposition":
-                ok, msg = r.dispose(str(body.get("test", "")), str(body.get("reason", "")))
                 self._send(200 if ok else 409, {"ok": ok, "message": msg})
             elif path == "/export":
                 ok, art = r.export()

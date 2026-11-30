@@ -1536,32 +1536,6 @@ class Runner:
         self.log.append({"t": "reset", "reason": (reason or "").strip()})
         return True, "campaign reset"
 
-    def dispose(self, test_id, reason):
-        """The operator's answer to the FAIL, ERROR or leftover that blocks a
-        test's current fingerprint (campaign.py, reason "disposition"):
-        recorded with its reason, it lets a PASS on that fingerprint count
-        again, except one older than a leftover on the laser's safety state,
-        which still needs a PASS newer than it. The artifact carries the
-        disposition beside the record it answers."""
-        reason = (reason or "").strip()
-        if not reason:
-            return False, "a reason is required"
-        t = _catalog.get(test_id, self.registry)
-        if t is None:
-            return False, "unknown test"
-        with self._lock:
-            if self.busy():
-                return False, "a run is in progress"
-            state, _ = self.state()
-            ts = state["tests"][t.id]
-            if ts["reason"] != "disposition":
-                return False, "nothing to dispose: no FAIL, ERROR or leftover on this fingerprint waits for one"
-            self.log.append({"t": "disposition", "test": t.id, "fingerprint": ts["fingerprint"],
-                             "reason": reason})
-            unsafe = (ts.get("leftover") or {}).get("safety")
-        return True, ("disposition recorded; after a leftover on the laser's safety state the test needs a new PASS"
-                      if unsafe else "disposition recorded; a PASS on this fingerprint counts again")
-
     def export(self):
         """(True, the signed artifact), or (False, why). A run in progress
         would change what the artifact claims, so an export waits for it."""
@@ -1865,7 +1839,7 @@ class Runner:
         campaign.SAFETY_ITEMS member, judged) goes into the log the moment
         the pass reads it, before the pass waits on anything after that read,
         as a `leftover` record marked safety that holds a fingerprint until a
-        PASS newer than it (and a disposition). Found in a test's own pass
+        PASS newer than it. Found in a test's own pass
         after its run, or by the reads before a takeover in its body
         (phase "body"), it is that run's: on its fingerprint, and the run
         fails (_judge_and_record). Found before a run, it is charged to the
@@ -1894,7 +1868,7 @@ class Runner:
         message = "the laser's safety state found off %s %s %s: %s" % (when, run.kind, run.id, items)
         rec = {"t": "leftover", "campaign": target.get("campaign"), "test": target.get("test"),
                "fingerprint": target.get("fingerprint"), "leftovers": [x.as_dict() for x in found],
-               "needs_disposition": True, "safety": True, "message": message,
+               "safety": True, "message": message,
                "found_" + when: "%s %s" % (run.kind, run.id)}
         try:
             self.log.append(rec)
@@ -1926,9 +1900,9 @@ class Runner:
     def _charge_previous(self, run, left):
         """A leftover a pre pass finds that is not on the laser's safety state
         (those follow the safety rule, _safety_found) is charged to the test
-        that ran last: a `leftover` record for its fingerprint, which holds it
-        like a FAIL until the operator records a disposition with a reason
-        (the operator may have touched the machine between the runs). The test
+        that ran last: a `leftover` record for its fingerprint, shown on its
+        row and in the artifact, which holds nothing (the operator may have
+        touched the machine between the runs). The test
         is read from the log, not from memory, which a restart of forgetest
         empties: the newest run start or result before this run's own start,
         when it is a PASS of the open campaign recorded in this boot. Nothing
@@ -1951,7 +1925,7 @@ class Runner:
         found = "; ".join(str(x) for x in left)
         self.log.append({"t": "leftover", "campaign": prev.get("campaign"), "test": prev.get("test"),
                          "fingerprint": prev.get("fingerprint"), "found_before": "%s %s" % (run.kind, run.id),
-                         "leftovers": [x.as_dict() for x in left], "needs_disposition": True,
+                         "leftovers": [x.as_dict() for x in left],
                          "message": "left behind and found before %s %s: %s" % (run.kind, run.id, found)})
         return prev.get("test")
 
@@ -1991,7 +1965,7 @@ class Runner:
             try:
                 bare = {"t": "result", "campaign": campaign["id"], "test": t.id,
                         "result": _campaign.ERROR, "fingerprint": run.fingerprint, "message": message,
-                        "start": run.start_seq, "needs_disposition": True, "not_recorded": True}
+                        "start": run.start_seq, "not_recorded": True}
                 if run.safety_pending:
                     bare["charges"] = list(run.safety_pending)
                 self.log.append(bare)
@@ -2083,13 +2057,6 @@ class Runner:
             rec["fixture_error"] = True
         elif not_run and result == _campaign.ERROR:
             rec["not_run"] = True
-        elif result in _campaign.CLOSING:
-            # A FAIL, or an ERROR the test raised, blocks this fingerprint
-            # until the operator records a disposition (campaign.py): a
-            # rerun that passes is not an answer to it. An ERROR the bench
-            # fixture raised, or one before the test ran, judged nothing,
-            # and asks for a rerun only.
-            rec["needs_disposition"] = True
         if run.safety_pending:
             # safety records the log refused: they stand on this result
             # (campaign.with_carried_charges)

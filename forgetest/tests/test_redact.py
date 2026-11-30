@@ -252,24 +252,20 @@ class ExportTests(unittest.TestCase):
                          ("<REDACTED-1>", "bundle: peer <IP-1>"))
         self.assertNotIn("<IP-1>", by[self.b.id]["log"][0])
 
-    def fail_then_pass(self, message, reason="a loose clamp"):
-        """The second test failed with `message`, the operator answered it
-        with `reason`, and both tests passed in the next campaign."""
-        fp = self.b.fingerprint(self.man)
+    def fail_then_pass(self, message):
+        """The second test failed with `message`, and both tests passed in
+        the next campaign."""
         return [rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"),
                 rec_result("c1", self.a, self.man, "PASS", "2026-08-20T10:01:00Z"),
-                dict(rec_result("c1", self.b, self.man, "FAIL", "2026-08-20T10:02:00Z"), needs_disposition=True,
-                     message=message),
+                dict(rec_result("c1", self.b, self.man, "FAIL", "2026-08-20T10:02:00Z"), message=message),
                 rec_campaign("c2", self.man, self.chash, "2026-08-20T10:03:00Z"),
-                {"t": "disposition", "ts": "2026-08-20T10:04:00Z", "test": self.b.id, "fingerprint": fp,
-                 "reason": reason},
                 dict(rec_result("c2", self.a, self.man, "PASS", "2026-08-20T10:05:00Z"), log=["ping 192.0.2.9"]),
                 rec_result("c2", self.b, self.man, "PASS", "2026-08-20T10:06:00Z")]
 
     def test_the_results_beside_a_pass_are_redacted_with_the_rest(self):
-        # A FAIL and its disposition naming the host go; a tag in the FAIL's
-        # message keeps its number to itself.
-        art = self.build(self.fail_then_pass("lost forgefirm-zzzx; bundle peer <IP-1>", "rebooted forgefirm-zzzx"),
+        # A FAIL naming the host loses the name; a tag in the FAIL's message
+        # keeps its number to itself.
+        art = self.build(self.fail_then_pass("lost forgefirm-zzzx; bundle peer <IP-1>"),
                          identity=[("hostname", "forgefirm-zzzx", False)])
         by = {t["id"]: t for t in art["tests"]}
         self.assertEqual([o["result"] for o in by[self.b.id]["others"]], ["FAIL"])
@@ -299,22 +295,18 @@ class ExportTests(unittest.TestCase):
         recs = [{"t": "note", "ts": "2026-08-20T09:00:00Z"} for _ in range(1200)]
         recs += [rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"),
                  rec_result("c1", self.a, self.man, "PASS", "2026-08-20T10:01:00Z"),
-                 dict(rec_result("c1", self.b, self.man, "FAIL", "2026-08-20T10:02:00Z"), needs_disposition=True),
+                 rec_result("c1", self.b, self.man, "FAIL", "2026-08-20T10:02:00Z"),
                  {"t": "invalidate", "ts": "2026-08-20T10:02:30Z", "reason": "reflashed"},
                  rec_campaign("c2", self.man, self.chash, "2026-08-20T10:03:00Z"),
-                 {"t": "disposition", "ts": "2026-08-20T10:04:00Z", "test": self.b.id, "fingerprint": fp,
-                  "reason": "a loose clamp"},
                  {"t": "leftover", "ts": "2026-08-20T10:05:00Z", "campaign": "c2", "test": self.b.id,
-                  "fingerprint": fp, "found_before": "test image.health", "needs_disposition": True,
+                  "fingerprint": fp, "found_before": "test image.health",
                   "leftovers": [{"item": "cnc/motor_lock", "found": "15", "expected": "0", "action": "restored"},
                                 {"item": "laser_latch", "found": "unlocked", "expected": "locked",
                                  "action": "restored"}]},
-                 {"t": "disposition", "ts": "2026-08-20T10:06:00Z", "test": self.b.id, "fingerprint": fp,
-                  "reason": "the operator jogged the head"},
                  rec_result("c2", self.a, self.man, "PASS", "2026-08-20T10:07:00Z"),
                  rec_result("c2", self.b, self.man, "PASS", "2026-08-20T10:08:00Z")]
         pos = campaign.positions(recs)
-        passed, failed, cut, left = (pos[id(r)] for r in (recs[-1], recs[1202], recs[1203], recs[1206]))
+        passed, failed, cut, left = (pos[id(r)] for r in (recs[-1], recs[1202], recs[1203], recs[1205]))
         art = self.build(recs, identity=[("x", "pass", False), ("x", "fail", False), ("x", "latch", False),
                                          ("x", "item", False)] +
                          [("mac_suffix", str(n), True) for n in (passed, failed, cut)])

@@ -162,82 +162,48 @@ class ArtifactTests(unittest.TestCase):
         ok, rows, problems = artifact.verify(art, rel, self.tests, self.chash, expect_machine="glowforge")
         self.assertTrue(any("machine 'other'" in p for p in problems), problems)
 
-    def test_an_unanswered_fail_on_a_tests_fingerprint_refuses_it(self):
-        # The cooling test failed in c2 (asking for a disposition), the
-        # operator answered it, and the rerun passed: the artifact carries
-        # the FAIL with its disposition. Without the disposition the gate
-        # refuses the test.
-        fp = self.cool.fingerprint(self.man2)
+    def test_the_artifact_keeps_a_fail_beside_the_rerun_that_passed(self):
+        # The cooling test failed in c2 and the rerun in c3 passed: the
+        # release is authorized, and the artifact carries the FAIL and the
+        # ABORTED run beside the PASS, whatever flags the FAIL record carries.
         self.recs.insert(-1, dict(rec_result("c2", self.cool, self.man2, "FAIL", "2026-08-21T10:01:30Z"),
                                   needs_disposition=True))
         self.recs.insert(-1, {"t": "campaign", "ts": "2026-08-21T10:01:40Z", "id": "c3",
                               "manifest_sha": self.man2.content_sha, "catalog_hash": self.chash,
                               "image": self.man2.version})
-        self.recs.insert(-1, {"t": "disposition", "ts": "2026-08-21T10:01:50Z", "test": self.cool.id,
-                              "fingerprint": fp, "reason": "the bench's chiller was off"})
         self.recs.insert(-1, rec_result("c3", self.cool, self.man2, "ABORTED", "2026-08-21T10:01:55Z"))
         self.recs[-1] = rec_result("c3", self.cool, self.man2, "PASS", "2026-08-21T10:02:00Z")
         self.recs.append(rec_result("c3", self.core, self.man2, "PASS", "2026-08-21T10:03:00Z"))
         art, st = self.build()
         self.assertTrue(art["authorized"], st["tests"])
         others = [t for t in art["tests"] if t["id"] == self.cool.id][0]["others"]
-        self.assertEqual([(o["result"], (o["disposition"] or {}).get("reason")) for o in others],
-                         [("FAIL", "the bench's chiller was off"), ("ABORTED", None)])
+        self.assertEqual([o["result"] for o in others], ["FAIL", "ABORTED"])
         self.assertTrue(artifact.verify(art, self.release_manifest(), self.tests, self.chash)[0])
-        fail_seq = others[0]["seq"]
 
-        def unanswered(body):
-            for t in body["tests"]:
-                for o in t["others"]:
-                    o["disposition"] = None
-        ok, rows, problems = artifact.verify(self.forge(art, unanswered), self.release_manifest(), self.tests,
-                                             self.chash)
-        self.assertFalse(ok)
-        self.assertTrue(any("has no disposition" in p for p in problems), problems)
-
-        # an invalidate-all after it answers nothing
-        def invalidated(body):
-            unanswered(body)
-            body["invalidate_epoch"] = {"seq": fail_seq + 1, "ts": "2026-08-21T10:01:31Z", "reason": "rerun"}
-        ok, rows, problems = artifact.verify(self.forge(art, invalidated), self.release_manifest(), self.tests,
-                                             self.chash)
-        self.assertTrue(any("has no disposition" in p for p in problems), problems)
-
-    def test_an_unanswered_leftover_charged_to_a_pass_refuses_it(self):
+    def test_a_leftover_charged_to_a_pass_is_kept_and_only_a_safety_one_holds_it(self):
         # What the next pre pass found after the panel test passed in c1 is
-        # charged to it; answered, the artifact carries it with its answer.
+        # charged to it: the artifact carries it, and the PASS still counts.
         fp = self.ui.fingerprint(self.man2)
         self.recs.insert(3, {"t": "leftover", "ts": "2026-08-20T10:02:30Z", "campaign": "c1", "test": self.ui.id,
                              "fingerprint": fp, "found_before": "test cooling.aa-offset-calibrate",
                              "leftovers": [{"item": "cnc/motor_lock", "found": "15", "expected": "0",
                                             "action": "restored"}],
                              "needs_disposition": True, "message": "left behind"})
-        self.recs.insert(4, {"t": "disposition", "ts": "2026-08-20T10:02:40Z", "test": self.ui.id,
-                             "fingerprint": fp, "reason": "the operator jogged the head between the tests"})
         art, st = self.build()
         self.assertTrue(art["authorized"], st["tests"])
         others = [t for t in art["tests"] if t["id"] == self.ui.id][0]["others"]
-        self.assertEqual([(o["result"], o["disposition"]["reason"]) for o in others],
-                         [("LEFTOVER", "the operator jogged the head between the tests")])
+        self.assertEqual([o["result"] for o in others], ["LEFTOVER"])
         self.assertTrue(artifact.verify(art, self.release_manifest(), self.tests, self.chash)[0])
 
-        def unanswered(body):
-            for t in body["tests"]:
-                for o in t["others"]:
-                    o["disposition"] = None
-        ok, rows, problems = artifact.verify(self.forge(art, unanswered), self.release_manifest(), self.tests,
-                                             self.chash)
-        self.assertTrue(any("LEFTOVER" in p and "has no disposition" in p for p in problems), problems)
-
-        # Answered, but newer than the PASS: a leftover on the laser's safety
-        # state (by its flag, or by the items it names with the flag gone),
-        # or a FAIL or ERROR (one that asked for no disposition too), still
-        # wants a newer PASS, which the gate derives from the places in the log.
+        # Newer than the PASS, a leftover on the laser's safety state (by its
+        # flag, or by the items it names with the flag gone), or a FAIL or an
+        # ERROR (a fixture's or a not-run one too), wants a newer PASS, which
+        # the gate derives from the places in the log.
         cases = (("LEFTOVER", {"safety": True}),
                  ("LEFTOVER", {"leftovers": [{"item": "laser_latch", "found": "unlocked", "expected": "locked",
                                               "action": "restored"}]}),
                  ("FAIL", {}),
-                 ("ERROR", {"needs_disposition": None, "not_run": True}))
+                 ("ERROR", {"not_run": True}))
         for result, extra in cases:
             def newer(body, result=result, extra=extra):
                 for t in body["tests"]:

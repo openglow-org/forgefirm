@@ -275,16 +275,6 @@ class ServerTests(unittest.TestCase):
         # inherited passes survive; the core is required again
         self.assertEqual(state["tests"]["fake.prompt"]["status"], "inherited")
         self.assertTrue(state["tests"]["fake.pass"]["required"])
-        # the error holds its test's fingerprint until the operator answers it
-        self.assertEqual(state["tests"]["fake.error"]["reason"], "disposition")
-        st, rec = self.call("GET", "/result?test=fake.error")
-        self.assertTrue(rec["needs_disposition"])
-        st, d = self.call("POST", "/disposition", {"test": "fake.error", "reason": ""})
-        self.assertEqual(st, 409)
-        st, d = self.call("POST", "/disposition", {"test": "fake.error", "reason": "a bug in the fake test"})
-        self.assertEqual(st, 200, d)
-        st, state = self.call("GET", "/state")
-        self.assertNotEqual(state["tests"]["fake.error"]["reason"], "disposition")
         # a new start opens a new campaign
         st, d = self.call("POST", "/start", {"test": "fake.pass"})
         state = self.wait_idle()

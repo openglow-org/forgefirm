@@ -99,83 +99,50 @@ class CampaignTests(unittest.TestCase):
             self.assertFalse(t["satisfied"])
             self.assertFalse(st["authorized"])
 
-    def test_a_fail_holds_its_fingerprint_until_a_disposition(self):
+    def test_a_rerun_that_passes_answers_a_fail(self):
         # The FAIL closes c1; in c2 the test is run again and passes on
-        # unchanged code. The PASS does not count until the operator
-        # answers the FAIL for this test and this fingerprint.
-        fail = dict(rec_result("c1", self.ui, self.man, "FAIL", "2026-08-20T10:01:00Z"), needs_disposition=True)
-        recs = [rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"), fail,
+        # unchanged code: the PASS counts, with no step between, whatever
+        # flags the FAIL record carries.
+        recs = [rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"),
+                dict(rec_result("c1", self.ui, self.man, "FAIL", "2026-08-20T10:01:00Z"), needs_disposition=True),
                 rec_campaign("c2", self.man, self.chash, "2026-08-20T11:00:00Z"),
                 rec_result("c2", self.ui, self.man, "PASS", "2026-08-20T11:01:00Z")]
-        st = self.compute(recs)
-        self.assertEqual(st["tests"][self.ui.id]["reason"], "disposition")
-        self.assertFalse(st["tests"][self.ui.id]["satisfied"])
-        # an answer for another fingerprint answers nothing here
-        recs.append({"t": "disposition", "ts": "2026-08-20T11:02:00Z", "test": self.ui.id,
-                     "fingerprint": "0" * 64, "reason": "another build"})
-        self.assertEqual(self.compute(recs)["tests"][self.ui.id]["reason"], "disposition")
-        recs.append({"t": "disposition", "ts": "2026-08-20T11:03:00Z", "test": self.ui.id,
-                     "fingerprint": self.ui.fingerprint(self.man), "reason": "a loose clamp on the bench"})
-        st = self.compute(recs)
-        self.assertEqual(st["tests"][self.ui.id]["status"], "pass")
-        self.assertTrue(st["tests"][self.ui.id]["satisfied"])
-        # A disposition at the FAIL's own place answers it no more than the
-        # exporter, and so the gate, does.
-        disp = {"t": "disposition", "ts": "2026-08-20T10:01:00Z", "test": self.ui.id, "seq": 2,
-                "fingerprint": self.ui.fingerprint(self.man), "reason": "an earlier FAIL"}
-        recs = [dict(rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"), seq=1), disp,
-                dict(fail, seq=2), dict(rec_campaign("c2", self.man, self.chash, "2026-08-20T11:00:00Z"), seq=3),
-                dict(rec_result("c2", self.ui, self.man, "PASS", "2026-08-20T11:01:00Z"), seq=4)]
-        self.assertEqual(self.compute(recs)["tests"][self.ui.id]["reason"], "disposition")
+        st = self.compute(recs)["tests"][self.ui.id]
+        self.assertEqual((st["status"], st["satisfied"], st["reason"]), ("pass", True, "campaign"))
 
-    def test_a_leftover_charged_to_a_pass_holds_it_until_a_disposition(self):
-        # The ui test passed; the next run's pre pass found what it left. Its
-        # PASS no longer counts, in the open campaign or by inheritance,
-        # until the operator answers the leftover.
+    def test_a_leftover_charged_to_a_pass_is_shown_and_holds_nothing(self):
+        # The ui test passed; the next run's pre pass found something left
+        # behind. The PASS still counts, in the open campaign and by
+        # inheritance; the row shows the leftover until a newer PASS.
         fp = self.ui.fingerprint(self.man)
         recs = [rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"),
                 rec_result("c1", self.ui, self.man, "PASS", "2026-08-20T10:01:00Z"),
                 {"t": "leftover", "ts": "2026-08-20T10:02:00Z", "campaign": "c1", "test": self.ui.id,
                  "fingerprint": fp, "needs_disposition": True, "message": "left behind"}]
-        st = self.compute(recs)
-        self.assertEqual((st["tests"][self.ui.id]["satisfied"], st["tests"][self.ui.id]["reason"]),
-                         (False, "disposition"))
+        st = self.compute(recs)["tests"][self.ui.id]
+        self.assertEqual((st["satisfied"], st["leftover"]["message"], st["leftover"]["safety"]),
+                         (True, "left behind", False))
         recs.append(rec_campaign("c2", self.man, self.chash, "2026-08-20T11:00:00Z"))
-        self.assertEqual(self.compute(recs)["tests"][self.ui.id]["reason"], "disposition")
-        recs.append({"t": "disposition", "ts": "2026-08-20T11:01:00Z", "test": self.ui.id, "fingerprint": fp,
-                     "reason": "the operator ran a job between the tests"})
         self.assertEqual(self.compute(recs)["tests"][self.ui.id]["status"], "inherited")
+        recs.append(rec_result("c2", self.ui, self.man, "PASS", "2026-08-20T11:01:00Z"))
+        self.assertIsNone(self.compute(recs)["tests"][self.ui.id]["leftover"])
 
     def test_a_leftover_on_the_lasers_safety_state_needs_a_pass_newer_than_it(self):
-        # Answered, it still does not give back the PASS it was charged to,
-        # as an answered FAIL does not: the row names it, and the test runs
-        # again.
+        # Flagged so, or naming a safety item whatever its flag says, it
+        # takes back the PASS it was charged to: the row names it, and the
+        # test runs again.
         fp = self.ui.fingerprint(self.man)
-        recs = [rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"),
-                rec_result("c1", self.ui, self.man, "PASS", "2026-08-20T10:01:00Z"),
-                {"t": "leftover", "ts": "2026-08-20T10:02:00Z", "campaign": "c1", "test": self.ui.id,
-                 "fingerprint": fp, "needs_disposition": True, "safety": True, "message": "laser_latch unlocked"},
-                {"t": "disposition", "ts": "2026-08-20T10:03:00Z", "test": self.ui.id, "fingerprint": fp,
-                 "reason": "a drill unlocked it by hand"}]
-        st = self.compute(recs)["tests"][self.ui.id]
-        self.assertEqual((st["satisfied"], st["reason"]), (False, "failed-since"))
-        self.assertEqual((st["leftover"]["safety"], st["leftover"]["answered"]), (True, True))
-        recs.append(rec_result("c1", self.ui, self.man, "PASS", "2026-08-20T10:04:00Z"))
-        self.assertTrue(self.compute(recs)["tests"][self.ui.id]["satisfied"])
-
-    def test_an_invalidate_all_answers_no_fail(self):
-        # A FAIL nobody answers, then an invalidate-all and a full campaign
-        # in which the test passes: the FAIL still holds its fingerprint,
-        # and the campaign authorizes nothing.
-        fail = dict(rec_result("c1", self.ui, self.man, "FAIL", "2026-08-20T10:01:00Z"), needs_disposition=True)
-        recs = [rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"), fail,
-                {"t": "invalidate", "ts": "2026-08-20T10:02:00Z", "reason": "rerun everything"},
-                rec_campaign("c2", self.man, self.chash, "2026-08-20T11:00:00Z")]
-        for i, t in enumerate(self.tests):
-            recs.append(rec_result("c2", t, self.man, "PASS", "2026-08-20T11:0%d:00Z" % (i + 1)))
-        st = self.compute(recs)
-        self.assertEqual(st["tests"][self.ui.id]["reason"], "disposition")
-        self.assertFalse(st["authorized"])
+        for left in ({"safety": True},
+                     {"leftovers": [{"item": "laser_latch", "expected": "locked", "found": "unlocked"}]}):
+            recs = [rec_campaign("c1", self.man, self.chash, "2026-08-20T10:00:00Z"),
+                    rec_result("c1", self.ui, self.man, "PASS", "2026-08-20T10:01:00Z"),
+                    dict({"t": "leftover", "ts": "2026-08-20T10:02:00Z", "campaign": "c1", "test": self.ui.id,
+                          "fingerprint": fp, "message": "laser_latch unlocked"}, **left)]
+            st = self.compute(recs)["tests"][self.ui.id]
+            self.assertEqual((st["satisfied"], st["reason"], st["leftover"]["safety"]),
+                             (False, "failed-since", True), left)
+            recs.append(rec_result("c1", self.ui, self.man, "PASS", "2026-08-20T10:04:00Z"))
+            self.assertTrue(self.compute(recs)["tests"][self.ui.id]["satisfied"], left)
 
     def test_an_invalidate_cuts_by_its_place_in_the_log_not_by_its_clock(self):
         # The board has no battery-backed clock: an invalidate recorded
@@ -379,26 +346,26 @@ class LogPlaceTests(unittest.TestCase):
         path = os.path.join(d, "results.jsonl")
         with open(path, "w", encoding="utf-8") as f:
             f.write('{"t":"campaign","ts":"2026-01-01T00:00:00Z","id":"c1"}\n{"t":"result","te')
-        Log(path).append({"t": "result", "test": "x", "result": "FAIL", "needs_disposition": True})
+        Log(path).append({"t": "result", "test": "x", "result": "FAIL"})
         log = Log(path)
         self.assertEqual([r.get("result") for r in log.read()], [None, "FAIL"])
         self.assertEqual(log.corrupt, 1)
 
     def test_a_record_that_lost_only_its_newline_keeps_its_place(self):
-        # A power cut took the disposition's newline and nothing else; the
-        # FAIL written next takes the place after it, never its place.
+        # A power cut took the reset's newline and nothing else; the FAIL
+        # written next takes the place after it, never its place.
         from forgetest.log import Log
         d = tempfile.mkdtemp(prefix="forgetest-log-")
         self.addCleanup(shutil.rmtree, d, True)
         path = os.path.join(d, "results.jsonl")
         with open(path, "w", encoding="utf-8") as f:
             f.write('{"t":"campaign","ts":"2026-01-01T00:00:00Z","id":"c1","seq":1}\n'
-                    '{"t":"result","test":"x","result":"FAIL","needs_disposition":true,"seq":2}\n'
-                    '{"t":"disposition","test":"x","reason":"a loose clamp","seq":3}')
-        rec = Log(path).append({"t": "result", "test": "x", "result": "FAIL", "needs_disposition": True})
+                    '{"t":"result","test":"x","result":"FAIL","seq":2}\n'
+                    '{"t":"reset","reason":"a loose clamp","seq":3}')
+        rec = Log(path).append({"t": "result", "test": "x", "result": "FAIL"})
         self.assertEqual(rec["seq"], 4)
         self.assertEqual([(r["t"], r["seq"]) for r in Log(path).read()],
-                         [("campaign", 1), ("result", 2), ("disposition", 3), ("result", 4)])
+                         [("campaign", 1), ("result", 2), ("reset", 3), ("result", 4)])
 
 
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
