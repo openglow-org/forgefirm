@@ -90,7 +90,7 @@ repos:
   #       meta-glowforge-bsp:
   meta-openglow:
     url: https://github.com/openglow-org/meta-openglow.git
-    branch: next
+    branch: scarthgap
     path: layers/meta-openglow
     layers:
       meta-openglow-core:
