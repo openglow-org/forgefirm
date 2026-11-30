@@ -18,4 +18,4 @@
 # equal the rootfs stamp and the release tag, and gives it to mkfw.sh as
 # the .fw meta-version; the acceptance test image.health compares the
 # stamp on the running machine with the manifest's.
-FORGEFIRM_RELEASE ?= "0.0.11"
+FORGEFIRM_RELEASE ?= "0.0.12"
