@@ -302,11 +302,14 @@ def jog_roundtrip(ctx):
         t_x = time.monotonic()
         # The stop: the kernel leaves running, polled at 5 ms. Each sample
         # is the time after the ^X, the state, the bytes played and the
-        # bytes handed (the position record).
+        # bytes handed (the position record). The position is read first:
+        # a run leaves running once, so a state read as running after it
+        # says the counters were read while the run was up (the reset
+        # zeroes them once the run is over).
         samples = []
         while True:
-            st = hw.sysfs_read("cnc/state")
             pos = _kernel_position()
+            st = hw.sysfs_read("cnc/state")
             t = time.monotonic() - t_x
             samples.append((t, st, pos[3], pos[4]))
             if st != "running" or t > 1.0:
@@ -399,17 +402,9 @@ def jog_roundtrip(ctx):
         # and ramp_s are the continuous figures, (f0^2 - 900^2) / (2 a)
         # and (f0 - 900) / a: 12687 ticks and 223 ms at x32, about 4% and
         # 7% under the stepped ramp's.
-        running = [s for s in samples if s[1] == "running"]
-        tail = None
-        if running:
-            last = running[-1]
-            rec["last_running_s"] = round(last[0], 4)
-            before = [s for s in running if last[0] - s[0] >= 0.025]
-            if before:
-                first = before[-1]
-                w = last[0] - first[0]
-                rate = ((last[2] - first[2]) & 0xffffffff) / w
-                tail = {"window_s": round(w, 4), "rate_hz": round(rate), "fraction": round(rate / f0, 3)}
+        last_t, tail = _run_tail(samples, f0)
+        if last_t is not None:
+            rec["last_running_s"] = round(last_t, 4)
         rec.update({"tail": tail, "ramp_s": round((f0 - 900.0) / ramp, 4),
                     "ramp_ticks": int((f0 * f0 - 900.0 * 900.0) / (2.0 * ramp)),
                     "ring_at_idle": samples[-1][3] - samples[-1][2]})
@@ -1626,6 +1621,35 @@ def _restart_problems(rec):
     elif m.get("motion") != "verified":
         p.append("the new daemon's controller runs on unverified motion (%s)" % m)
     return p
+
+
+def _run_tail(samples, f0):
+    """The kernel's tick rate over the run's last 25 to 50 ms, from the
+    poll after a ^X: samples of (time, state, bytes played, bytes handed).
+    The running samples count up to the first whose played count is below
+    the one before it: the counters are zeroed once the run is over, so a
+    lower count was read after the run, whatever state was read beside it.
+    A count that wraps its 32 bits moves forward. Returns (the time of the
+    last running sample counted, {"window_s", "rate_hz", "fraction"}); the
+    time is None with no running sample, the tail None with less than 25 ms
+    of the run sampled."""
+    running = []
+    for s in samples:
+        if s[1] != "running":
+            continue
+        if running and (s[2] - running[-1][2]) & 0xffffffff >= 0x80000000:
+            break
+        running.append(s)
+    if not running:
+        return None, None
+    last = running[-1]
+    before = [s for s in running if last[0] - s[0] >= 0.025]
+    if not before:
+        return last[0], None
+    first = before[-1]
+    w = last[0] - first[0]
+    rate = ((last[2] - first[2]) & 0xffffffff) / w
+    return last[0], {"window_s": round(w, 4), "rate_hz": round(rate), "fraction": round(rate / f0, 3)}
 
 
 def _kernel_position():

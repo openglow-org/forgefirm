@@ -324,5 +324,18 @@ class RestartJudgmentTests(unittest.TestCase):
         self.assertTrue(motion._restart_problems(kept))
 
 
+class RunTailTests(unittest.TestCase):
+    def test_a_count_read_after_the_run_was_cleared_is_not_the_runs(self):
+        # The poll after the ^X: the run plays on the ramp at 30% of the
+        # tick, then one sample reads running beside the counters the reset
+        # zeroed, then idle. The tail is the run's own.
+        f0 = 112640
+        samples = [(0.005 * i, "running", 1319895 + int(0.3 * f0 * 0.005 * i), 1342749) for i in range(70)]
+        samples += [(0.350, "running", 0, 0), (0.355, "idle", 0, 0)]
+        last_t, tail = motion._run_tail(samples, f0)
+        self.assertEqual(last_t, samples[69][0])
+        self.assertAlmostEqual(tail["fraction"], 0.3, delta=0.01)
+
+
 if __name__ == "__main__":
     unittest.main()
