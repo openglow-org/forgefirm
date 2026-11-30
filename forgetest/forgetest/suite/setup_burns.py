@@ -441,8 +441,8 @@ def focus(ctx):
         except hw.HwError as e:
             restart["error"] = str(e)
             ctx.log("the controller could not be restarted on the settings as found: %s", e)
-    ctx.ready("The focus burn: twelve lines on the scrap after a press. The bench presses when the "
-              "button lights.")
+    ctx.ready("The focus burn: twelve lines on the scrap. Your press starts it, the bench makes the "
+              "arm press when the button lights, and the lines burn after that.")
     head_at_home(ctx)
     try:
         with Restore(ctx, [EDGE_KEY] + LENS_WINDOW_KEYS):

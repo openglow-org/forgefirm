@@ -424,7 +424,7 @@ class Context:
             # before the notice goes up: a press of any length counts, and
             # nobody holds the button for a poll to land on it.
             edges = hw.ButtonEdges()
-            self.notice(text + " Then press the button on the machine to start.")
+            self.notice(text + " Press the button on the machine to start.")
             self.log("READY: waiting for the operator's press on the machine "
                      "(the bench then makes the pause presses in this test)")
             try:
