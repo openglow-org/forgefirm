@@ -10,6 +10,10 @@
 #    tier is byte-identical to the one the extension catalog publishes
 #    (keys/forgefirm-ext.pub on its main branch, or on its next branch in a
 #    run on next)
+#  - the index key: the public key the image installs for the catalog is
+#    byte-identical to the catalog's keys/forgefirm-index.pub, and the image
+#    installs it whenever the pinned forgeext verifies the catalog with it
+#    (an image without it refuses every catalog)
 #  - the catalog's address: EXTPKG_INDEX_URL in the pinned forgectrl's
 #    src/extpkg.h is the catalog's latest-release download of the file its
 #    tools/publish.py passes to gh release create; read, never requested
@@ -33,13 +37,15 @@ jobs:
         with:
           path: forgefirm
 
-      - name: The forgectrl pin
+      - name: The forgectrl and forgeext pins
         id: pins
         working-directory: forgefirm
         run: |
-          rev=$(sed -n 's/^SRCREV = "\([0-9a-f]\{40\}\)"$/\1/p' meta-forgefirm/recipes-forgefirm/forgectrl/forgectrl-pin.inc)
-          echo "$rev" | grep -Eqx '[0-9a-f]{40}' || { echo "forgectrl-pin.inc names no SRCREV"; exit 1; }
-          echo "forgectrl=$rev" >> "$GITHUB_OUTPUT"
+          for c in forgectrl forgeext; do
+            rev=$(sed -n 's/^SRCREV = "\([0-9a-f]\{40\}\)"$/\1/p' meta-forgefirm/recipes-forgefirm/$c/$c-pin.inc)
+            echo "$rev" | grep -Eqx '[0-9a-f]{40}' || { echo "$c-pin.inc names no SRCREV"; exit 1; }
+            echo "$c=$rev" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Checkout forgefirm-extensions-catalog (sibling)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -55,6 +61,13 @@ jobs:
           ref: ${{ steps.pins.outputs.forgectrl }}
           path: forgectrl-pin
 
+      - name: Checkout forgeext at its pin
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: openglow-org/forgeext
+          ref: ${{ steps.pins.outputs.forgeext }}
+          path: forgeext-pin
+
       - name: The image's extension key is the catalog's published key
         run: |
           image=forgefirm/meta-forgefirm/recipes-forgefirm/forgefirm-keys/files/ext/forgefirm-ext.pub
@@ -63,6 +76,32 @@ jobs:
             test -f "$f" || { echo "missing: $f"; exit 1; }
           done
           cmp -s "$image" "$published" || { echo "$image is not $published"; exit 1; }
+
+      - name: The image's index key is the catalog's published index key
+        run: |
+          image=forgefirm/meta-forgefirm/recipes-forgefirm/forgefirm-keys/files/ext/forgefirm-index.pub
+          published=forgefirm-extensions-catalog/keys/forgefirm-index.pub
+          for f in "$image" "$published"; do
+            test -f "$f" || { echo "missing: $f"; exit 1; }
+          done
+          cmp -s "$image" "$published" || { echo "$image is not $published"; exit 1; }
+
+      - name: The pinned forgeext's index key is in the image
+        run: |
+          path=/etc/forgefirm/keys/ext/forgefirm-index.pub
+          recipe=forgefirm/meta-forgefirm/recipes-forgefirm/forgefirm-keys/forgefirm-keys.bb
+          file=forgefirm/meta-forgefirm/recipes-forgefirm/forgefirm-keys/files/ext/forgefirm-index.pub
+          test -f forgeext-pin/src/install.c || { echo "the pinned forgeext has no src/install.c"; exit 1; }
+          if ! grep -qF "\"$path\"" forgeext-pin/src/install.c; then
+            echo "the pinned forgeext does not name $path"
+            exit 0
+          fi
+          grep -Eq '^[[:space:]]*file://ext/forgefirm-index\.pub([[:space:]]|\\|$)' "$recipe" \
+            || { echo "$recipe: SRC_URI carries no file://ext/forgefirm-index.pub"; exit 1; }
+          grep -q '^[[:space:]]*install -m 0644 \${WORKDIR}/ext/forgefirm-index\.pub' "$recipe" \
+            && grep -q "^[[:space:]]*\${D}\${sysconfdir}/forgefirm/keys/ext/forgefirm-index\.pub\$" "$recipe" \
+            || { echo "$recipe: do_install does not install the index key at $path"; exit 1; }
+          test -s "$file" || { echo "missing: $file"; exit 1; }
 
       - name: The catalog's address in the pinned forgectrl is the file the catalog publishes (read, never requested)
         run: |

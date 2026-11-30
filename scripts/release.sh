@@ -501,9 +501,17 @@ rm -rf "$STAGED" "$STAGE"
 
 # The archiver writes each recipe's source under the deploy directory's
 # sources/, which keeps the archives of earlier builds. Emptied here, the
-# bundle can only take an archive this build wrote.
+# bundle can only take an archive this build wrote. Bitbake does not see
+# that the archives are gone: a do_deploy_archives whose stamp is current
+# would not run, and its recipe would have no source in the bundle. Its
+# stamps and its shared-state manifests go with the archives, so the build
+# deploys every archive again (from the shared state, or from the source).
 if [ "$SOURCE_BUNDLE" = 1 ]; then
   rm -rf "$DEPLOY_ROOT/sources"
+  if [ -d "$REPO/build/tmp/stamps" ]; then
+    find "$REPO/build/tmp/stamps" -name '*.do_deploy_archives*' -exec rm -f {} +
+  fi
+  rm -f "$REPO"/build/tmp/sstate-control/manifest-*.deploy_archives
 fi
 
 build_images

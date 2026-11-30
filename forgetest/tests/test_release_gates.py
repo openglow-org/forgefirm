@@ -400,6 +400,16 @@ class ReleaseGateTests(unittest.TestCase):
         cls.stale_archive = os.path.join(cls.passed.repo, "build", "tmp", "deploy", "sources",
                                          "arm-fslc-linux-gnueabi", "busybox-1.35.0-r0", "busybox.tar.gz")
         write(cls.stale_archive, "an earlier build's source\n")
+        # ... and the stamp and shared-state manifest that say it was deployed
+        tmp = os.path.join(cls.passed.repo, "build", "tmp")
+        cls.stale_stamp = os.path.join(tmp, "stamps", "cortexa9t2hf-neon-fslc-linux-gnueabi", "busybox",
+                                       "1.35.0-r0.do_deploy_archives.0123abcd")
+        cls.stale_manifest = os.path.join(tmp, "sstate-control",
+                                          "manifest-cortexa9t2hf-neon-busybox.deploy_archives")
+        cls.other_stamp = os.path.join(tmp, "stamps", "cortexa9t2hf-neon-fslc-linux-gnueabi", "busybox",
+                                       "1.35.0-r0.do_compile.0123abcd")
+        for f in (cls.stale_stamp, cls.stale_manifest, cls.other_stamp):
+            write(f, "")
         cls.passed_run = cls.passed.run(VERSION, "--publish")
         cls.passed_request = cls.passed.request() if os.path.isfile(cls.passed.stage("SIGN-REQUEST")) else {}
         cls.passed_sign = cls.passed.sign(VERSION)
@@ -664,6 +674,11 @@ class ReleaseGateTests(unittest.TestCase):
     def test_a_release_takes_no_archive_an_earlier_build_left(self):
         self.assertEqual(self.passed_run.returncode, 0, self.passed_run.stdout + self.passed_run.stderr)
         self.assertFalse(os.path.exists(self.stale_archive))
+        # and makes the build deploy every archive again: bitbake would hold a
+        # do_deploy_archives with a current stamp done, and deploy nothing
+        self.assertFalse(os.path.exists(self.stale_stamp))
+        self.assertFalse(os.path.exists(self.stale_manifest))
+        self.assertTrue(os.path.exists(self.other_stamp))
 
     # ------------------------------------------------- skips and versions
 
