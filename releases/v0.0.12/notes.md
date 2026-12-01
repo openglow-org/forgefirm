@@ -38,6 +38,7 @@ Also new and fixed:
 - A fan that comes up to speed and then drops under its floor in the job's first seconds (15 seconds by default) holds the job until it is back up to speed (FANS). Later in the job, a fan under its floor still ends it (AIRFLOW).
 - After a head crash or a fire, the button keeps flashing red through the controller's restart until you press Acknowledge.
 - If the machine's control software restarts during a job, the job ends with the laser locked; it no longer runs on.
+- When the motion check finds the motors not moving, it now turns their power off for 20 seconds before it tries again, then 25 and 30 seconds, before it reports a motion fault. A shorter wait did not always bring the motors back.
 - The machine starts no update and does not restart while a job waits, runs or is paused, or while a Grbl sender is connected.
 - Each release now has its own installer, which installs that release only, checks your control board before it writes anything, and prints the release key when it starts. The install command on the docs site has changed.
 - A password reset now asks for one press of the machine button before the new account is made. It signs every browser out, revokes your API tokens and changes the camera key, and offers to remove the last owner's signing keys, ticked, whether or not an extension package is installed.
