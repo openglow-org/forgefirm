@@ -56,10 +56,12 @@ exit "$1"
 """
 
 # The saved environment as a file of name=value lines ($ENV_FILE).
-# fw_printenv -n reads one; fw_setenv -s applies a script in the classic
-# "name value" form only, as the factory's u-boot-tools does, unless
-# $SETENV_DEAD exists (then no script takes); a single-variable write
-# always takes. Every fw_setenv call is recorded.
+# fw_printenv -n reads one. fw_setenv is the factory's u-boot-tools: -s
+# applies a script in the classic "name value" form only, and opens the
+# default configuration ($FW_DEFAULT_CONFIG) whatever -c names, so it
+# writes only while that file names the eMMC (mmcblk2); a single-variable
+# write takes. With $SETENV_DEAD standing nothing takes. Every fw_setenv
+# call is recorded.
 FAKE_PRINTENV = r"""#!/bin/sh
 while [ $# -gt 0 ]; do case $1 in -n) N=$2; shift ;; esac; shift; done
 grep -q "^$N=" "$ENV_FILE" || exit 1
@@ -67,15 +69,27 @@ sed -n "s/^$N=//p" "$ENV_FILE"
 """
 FAKE_SETENV = r"""#!/bin/sh
 echo "$*" >> "$SETENV_CALLS"
-shift 2
+s=
+while [ $# -gt 0 ]; do case $1 in -c) shift 2 ;; -s) s=$2; shift 2 ;; *) break ;; esac; done
 put () { grep -v "^$1=" "$ENV_FILE" > "$ENV_FILE.new"; echo "$1=$2" >> "$ENV_FILE.new"; mv "$ENV_FILE.new" "$ENV_FILE"; }
-if [ "$1" = -s ]; then
-  [ ! -e "$SETENV_DEAD" ] || exit 1
-  grep -q '=' "$2" && exit 1
-  while read -r k v; do put "$k" "$v"; done < "$2"
+[ ! -e "$SETENV_DEAD" ] || exit 1
+if [ -n "$s" ]; then
+  grep -q mmcblk2 "$FW_DEFAULT_CONFIG" 2>/dev/null || exit 1
+  grep -q '=' "$s" && exit 1
+  while read -r k v; do put "$k" "$v"; done < "$s"
   exit 0
 fi
 put "$1" "$2"
+"""
+# mount -o bind and its umount, over a file: the bound file's content
+# stands at the target until the umount puts the target's own back.
+FAKE_MOUNT = r"""#!/bin/sh
+[ "$1 $2" = "-o bind" ] || exit 1
+cp "$4" "$4.unbound" && cp "$3" "$4"
+"""
+FAKE_UMOUNT = r"""#!/bin/sh
+for a in "$@"; do mp=$a; done
+[ -f "$mp.unbound" ] && mv "$mp.unbound" "$mp"
 """
 # fwup -m prints $FWUP_META.
 FAKE_FWUP = "#!/bin/sh\n[ \"$1\" = -m ] && cat \"$FWUP_META\"\n"
@@ -107,7 +121,8 @@ class InstallerTests(unittest.TestCase):
         for name, body in (("curl", FAKE_CURL), ("nslookup", "#!/bin/sh\nexit 1\n"),
                            ("ip", "#!/bin/sh\nexit 0\n"), ("sleep", "#!/bin/sh\nexit 0\n"),
                            ("fw_printenv", FAKE_PRINTENV), ("fw_setenv", FAKE_SETENV), ("fwup", FAKE_FWUP),
-                           ("sv", FAKE_SV), ("../ddbin/dd", FAKE_DD)):
+                           ("sv", FAKE_SV), ("mount", FAKE_MOUNT), ("umount", FAKE_UMOUNT),
+                           ("../ddbin/dd", FAKE_DD)):
             path = os.path.join(self.bin, name)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", newline="\n") as f:
@@ -283,18 +298,27 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue(r.stdout.startswith(verdict), (product, platform, version, pre, r.stdout))
 
     def test_the_environment_takes_one_transaction_or_nothing(self):
+        # the factory's configuration files: the default names a device its
+        # kernel does not have, the per-device one the eMMC
+        default = os.path.join(self.tmp, "etc", "fw_env.config")
+        emmc = os.path.join(self.tmp, "etc", "fw_env_mmcblk2.config")
+        self.write(default, "/dev/mmcblk1 0x80000 0x2000\n/dev/mmcblk1 0x82000 0x2000\n")
+        self.write(emmc, "/dev/mmcblk2 0x80000 0x2000\n/dev/mmcblk2 0x82000 0x2000\n")
+        pre = "FWCONFIG='%s'; FWCONFIG_DEFAULT='%s'\n" % (emmc, default)
         self.set_env(mmcdev="1", mmchwpart="0", mmcpart="1", mmcroot="/dev/mmcblk2p1")
-        r = self.run_sh('set_env 1 0 2 /dev/mmcblk2p2; echo "rc=$?"')
+        r = self.run_sh(pre + 'set_env 1 0 2 /dev/mmcblk2p2; echo "rc=$?"', FW_DEFAULT_CONFIG=default)
         self.assertIn("rc=0", r.stdout)
         self.assertEqual(self.env(), {"mmcdev": "1", "mmchwpart": "0", "mmcpart": "2", "mmcroot": "/dev/mmcblk2p2"})
+        with open(default) as f:
+            self.assertIn("mmcblk1", f.read(), "the default configuration was left bound")
         # no script form takes: nothing is written one variable at a time
         open(os.path.join(self.tmp, "setenv.dead"), "w").close()
         open(self.setenv_calls, "w").close()
-        r = self.run_sh('set_env 1 0 1 /dev/mmcblk2p1; echo "rc=$?"')
+        r = self.run_sh(pre + 'set_env 1 0 1 /dev/mmcblk2p1; echo "rc=$?"', FW_DEFAULT_CONFIG=default)
         self.assertIn("rc=1", r.stdout)
         self.assertEqual(self.env()["mmcpart"], "2")
         with open(self.setenv_calls) as f:
-            self.assertTrue(all(" -s " in ln for ln in f), "a variable was written on its own")
+            self.assertTrue(all("-s" in ln.split() for ln in f), "a variable was written on its own")
 
     def test_the_saved_environment_is_read_before_anything_is_written(self):
         boot = 'BOOTED=/dev/mmcblk2p1; TARGET=2\nenv_slot && echo "next=$NEXT_SLOT" || echo "refused: $ENV_WHY"'
@@ -385,10 +409,16 @@ FLOW_TOOLS = {
     "df": '#!/bin/sh\necho "Filesystem 1K-blocks Used Available Use% Mounted"\necho "data 9999999 1 9999998 1% /data"\n',
     "dd": '#!/bin/sh\nfor a in "$@"; do case $a in if=*) f=${a#if=} ;; esac; done\n'
           'echo "dd ${f##*/}" >> "$CALLS"\ncat "$f"\n',
-    "umount": '#!/bin/sh\nfor a in "$@"; do mp=$a; done\n[ -d "$mp" ] && find "$mp" -mindepth 1 -delete\nexit 0\n',
+    # umount: a file bound over another gets the target's own content back
+    "umount": '#!/bin/sh\nfor a in "$@"; do mp=$a; done\n'
+              'if [ -f "$mp.unbound" ]; then mv "$mp.unbound" "$mp"; exit 0; fi\n'
+              '[ -d "$mp" ] && find "$mp" -mindepth 1 -delete\nexit 0\n',
     # mount: the call names " drop=3" once the page cache was dropped
-    # ($ROOT/proc/sys/vm/drop_caches written).
-    "mount": '#!/bin/sh\neval "dev=\\${$(($# - 1))}"\neval "mp=\\${$#}"\n'
+    # ($ROOT/proc/sys/vm/drop_caches written). -o bind over a file puts the
+    # bound file's content at the target until its umount.
+    "mount": '#!/bin/sh\n'
+             'if [ "$1 $2" = "-o bind" ]; then cp "$4" "$4.unbound" && cp "$3" "$4"; exit; fi\n'
+             'eval "dev=\\${$(($# - 1))}"\neval "mp=\\${$#}"\n'
              'echo "mount ${dev##*/}$(sed "s/^/ drop=/" "$ROOT/proc/sys/vm/drop_caches")" >> "$CALLS"\n'
              '[ -s "$dev" ] || exit 32\n'
              'while IFS= read -r line; do p=${line%%=*}; mkdir -p "$mp/$(dirname "$p")"; '
@@ -404,9 +434,15 @@ FLOW_TOOLS = {
             'esac\n',
     "fw_printenv": '#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -n) N=$2; shift ;; esac; shift; done\n'
                    'grep -q "^$N=" "$ROOT/env" || exit 1\nsed -n "s/^$N=//p" "$ROOT/env"\n',
-    "fw_setenv": '#!/bin/sh\nshift 2\n[ "$1" = -s ] || exit 1\ngrep -q = "$2" && exit 1\n'
+    # fw_setenv: the factory's u-boot-tools, which take no -c with -s: the
+    # script opens the default configuration, and writes only while that
+    # names the eMMC (mmcblk2); a variable written on its own is refused.
+    "fw_setenv": '#!/bin/sh\ns=\n'
+                 'while [ $# -gt 0 ]; do case $1 in -c) shift 2 ;; -s) s=$2; shift 2 ;; *) exit 1 ;; esac; done\n'
+                 '[ -n "$s" ] || exit 1\ngrep -q = "$s" && exit 1\n'
+                 'grep -q mmcblk2 "$ROOT/etc/fw_env.config" || exit 1\n'
                  'while read -r k v; do grep -v "^$k=" "$ROOT/env" > "$ROOT/env.new"; echo "$k=$v" >> "$ROOT/env.new"; '
-                 'mv "$ROOT/env.new" "$ROOT/env"; done < "$2"\n'
+                 'mv "$ROOT/env.new" "$ROOT/env"; done < "$s"\n'
                  'echo "fw_setenv $(sed -n "s/^mmcpart=//p" "$ROOT/env")" >> "$CALLS"\n',
 }
 
@@ -445,7 +481,10 @@ class InstallerFlowTests(unittest.TestCase):
             os.chmod(path, 0o755)
         w = self.write
         w("etc/version", "20190101000000\n")
-        w("etc/fw_env.config", "")
+        # the factory's configurations: the default names a device its kernel
+        # does not have, the per-device one the eMMC
+        w("etc/fw_env.config", "/dev/mmcblk1 0x80000 0x2000\n/dev/mmcblk1 0x82000 0x2000\n")
+        w("etc/fw_env_mmcblk2.config", "/dev/mmcblk2 0x80000 0x2000\n/dev/mmcblk2 0x82000 0x2000\n")
         w("glowforge/.keep", "")
         w("proc/cmdline", "console=ttymxc0 root=/dev/mmcblk2p1 rw\n")
         w("proc/sys/vm/drop_caches", "")
@@ -519,6 +558,8 @@ class InstallerFlowTests(unittest.TestCase):
         shown = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout)
         self.assertIn("Release key: " + " ".join(key[i:i + 8] for i in range(0, 64, 8)), shown)
         self.assertEqual(self.env()["mmcroot"], "/dev/mmcblk2p2")
+        with open(os.path.join(self.root, "etc", "fw_env.config")) as f:
+            self.assertIn("mmcblk1", f.read(), "the default configuration was left bound")
         self.assertFalse(os.path.exists(self.mark), "the mark stands after the flip")
         self.assertTrue(os.access(os.path.join(self.root, "data", "ffboot"), os.X_OK))
         self.assertFalse(os.path.exists(os.path.join(self.root, "data", "forgefirm", "forgefirm.fw")))

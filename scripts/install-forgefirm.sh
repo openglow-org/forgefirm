@@ -291,10 +291,11 @@ downgrade_gate () {
 # Config selection matches ffboot: newer factory firmware's generic
 # fw_env.config points at the wrong device; its per-device
 # fw_env_mmcblk2.config is the correct one for the eMMC environment.
+FWCONFIG_DEFAULT="$ROOT/etc/fw_env.config"
 if [ -f "$ROOT/etc/fw_env_mmcblk2.config" ] && [ ! -d "$ROOT/factory" ]; then
   FWCONFIG="$ROOT/etc/fw_env_mmcblk2.config"
 else
-  FWCONFIG="$ROOT/etc/fw_env.config"
+  FWCONFIG="$FWCONFIG_DEFAULT"
 fi
 
 env_get () { fw_printenv -c "$FWCONFIG" -n "$1" 2>/dev/null; }
@@ -311,12 +312,24 @@ env_now () {
 
 # set_env <mmcdev> <mmchwpart> <mmcpart> <mmcroot>: 0 once the four read
 # back. There is no variable-by-variable fallback: four separate writes
-# can leave one slot's kernel over the other slot's root.
+# can leave one slot's kernel over the other slot's root. The factory
+# firmware's fw_setenv (u-boot-tools) takes no -c with -s: its script form
+# always opens $FWCONFIG_DEFAULT, which there names /dev/mmcblk1, a device
+# the factory kernel does not have, and writes nothing. When the script
+# with -c does not read back and $FWCONFIG is another file, the same
+# script is applied once more with $FWCONFIG bound over the default path
+# for that one call.
 set_env () {
   SCRIPT=$(mktemp /tmp/ffinstall.env.XXXXXX) || return 1
   printf 'mmcdev %s\nmmchwpart %s\nmmcpart %s\nmmcroot %s\n' "$1" "$2" "$3" "$4" > "$SCRIPT"
   fw_setenv -c "$FWCONFIG" -s "$SCRIPT" 2>/dev/null
   if env_verify "$1" "$2" "$3" "$4"; then rm -f "$SCRIPT"; return 0; fi
+  if [ "$FWCONFIG" != "$FWCONFIG_DEFAULT" ] && [ -f "$FWCONFIG_DEFAULT" ] \
+     && mount -o bind "$FWCONFIG" "$FWCONFIG_DEFAULT" 2>/dev/null; then
+    fw_setenv -s "$SCRIPT" 2>/dev/null
+    umount "$FWCONFIG_DEFAULT" 2>/dev/null
+    if env_verify "$1" "$2" "$3" "$4"; then rm -f "$SCRIPT"; return 0; fi
+  fi
   printf 'mmcdev=%s\nmmchwpart=%s\nmmcpart=%s\nmmcroot=%s\n' "$1" "$2" "$3" "$4" > "$SCRIPT"
   fw_setenv -c "$FWCONFIG" -s "$SCRIPT" 2>/dev/null
   rm -f "$SCRIPT"

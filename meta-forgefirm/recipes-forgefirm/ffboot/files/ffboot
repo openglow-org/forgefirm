@@ -13,7 +13,10 @@
 # read-back verifies them, retrying with the classic u-boot-tools script
 # format ("name value") if the libubootenv format ("name=value") did not
 # take; there is no variable-by-variable fallback, which could leave one
-# slot's kernel over another slot's root. A switch target must pass a
+# slot's kernel over another slot's root. On the factory firmware, whose
+# fw_setenv takes no -c with -s, the classic script is applied with the
+# eMMC configuration bound over the default path for that one call
+# (set_env). A switch target must pass a
 # content probe (rootfs mounts, kernel present) unless forced, and is
 # refused while an update left it marked incomplete (forced or not) or
 # holds the update lock.
@@ -43,10 +46,11 @@ END
 # The env lives on the eMMC user area (0x80000/0x82000, redundant). Factory
 # firmware ships per-device configs; the mmcblk2-specific override is honored
 # if present, otherwise the standard /etc/fw_env.config is used.
+FWCONFIG_DEFAULT="/etc/fw_env.config"
 if [ -f "/etc/fw_env_mmcblk2.config" ] && [ ! -d "/factory" ]; then
   FWCONFIG="/etc/fw_env_mmcblk2.config"
 else
-  FWCONFIG="/etc/fw_env.config"
+  FWCONFIG="$FWCONFIG_DEFAULT"
 fi
 
 BOOTED_ROOT=$(sed -n 's/.*root=\([^ ]*\).*/\1/p' /proc/cmdline)
@@ -183,6 +187,16 @@ set_env () {
   # classic u-boot-tools format
   printf 'mmcdev %s\nmmchwpart %s\nmmcpart %s\nmmcroot %s\n' "$1" "$2" "$3" "$4" > "$SCRIPT"
   fw_setenv -c "$FWCONFIG" -s "$SCRIPT" 2>/dev/null
+  if env_verify "$1" "$2" "$3" "$4"; then rm -f "$SCRIPT"; return 0; fi
+  # The factory firmware's u-boot-tools take no -c with -s: the script form
+  # always opens $FWCONFIG_DEFAULT, which there names /dev/mmcblk1, a device
+  # the factory kernel does not have. The same script once more, with
+  # $FWCONFIG bound over the default path for that one call.
+  if [ "$FWCONFIG" != "$FWCONFIG_DEFAULT" ] && [ -f "$FWCONFIG_DEFAULT" ] \
+     && mount -o bind "$FWCONFIG" "$FWCONFIG_DEFAULT" 2>/dev/null; then
+    fw_setenv -s "$SCRIPT" 2>/dev/null
+    umount "$FWCONFIG_DEFAULT" 2>/dev/null
+  fi
   rm -f "$SCRIPT"
   env_verify "$1" "$2" "$3" "$4"
 }
