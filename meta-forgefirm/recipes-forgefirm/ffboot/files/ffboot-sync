@@ -1,0 +1,46 @@
+#!/bin/sh
+# Copyright 2026 514 LLC d/b/a OpenGlow
+# Written by Scott Wiederhold
+# SPDX-License-Identifier: MIT
+#
+# Keeps /data/ffboot, the boot-slot tool the factory firmware's console
+# runs to come back to ForgeFIRM, the same as the running slot's
+# /usr/sbin/ffboot. Runs in rcS after mountall has mounted /data, and acts
+# only on a boot from an eMMC slot: a card boot leaves the eMMC's copy as
+# it is. The new copy is written beside the old one, synced and renamed
+# over it, so a power loss leaves the old copy or the new one, never part
+# of one.
+
+SRC=/usr/sbin/ffboot
+DST=/data/ffboot
+CMDLINE=/proc/cmdline
+KMSG=/dev/kmsg
+
+log () {
+  echo "ffboot-sync: $*"
+  echo "ffboot-sync: $*" 2>/dev/null > "$KMSG"
+}
+
+main () {
+  case "$1" in
+    start|"") ;;
+    *) return 0 ;;
+  esac
+  root=$(sed -n 's/.*root=\([^ ]*\).*/\1/p' "$CMDLINE" 2>/dev/null)
+  case "$root" in
+    /dev/mmcblk2p1|/dev/mmcblk2p2) ;;
+    *) return 0 ;;
+  esac
+  [ -s "$SRC" ] || { log "$SRC is missing, $DST is left as it is"; return 0; }
+  cmp -s "$SRC" "$DST" && return 0
+  if cp "$SRC" "$DST.new" && chmod 0755 "$DST.new" && sync && mv "$DST.new" "$DST" && sync; then
+    log "$DST now matches this firmware's ffboot"
+  else
+    rm -f "$DST.new"
+    log "cannot update $DST, it is left as it was"
+  fi
+  return 0
+}
+
+main "$@"
+exit $?

@@ -14,7 +14,12 @@ writes nothing, with ForgeFIRM's fw_setenv and with the factory's, whose
 -s takes no -c; the content probe gates a switch and -f overrides it; a
 slot an update left marked incomplete is never selected, -f or not, and
 -e passes it by; the update lock refuses a switch; the inventory prints
-one line per version, whatever the version file holds."""
+one line per version, whatever the version file holds.
+
+ffboot-sync, the boot step that keeps /data/ffboot the same as the
+running slot's ffboot, run the same way against files: a boot from an
+eMMC slot replaces a copy that differs, a card boot leaves it, and a
+replacement that fails leaves the old copy whole."""
 import fcntl
 import os
 import shutil
@@ -27,15 +32,16 @@ import helpers  # noqa: F401  (sys.path)
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FFBOOT = os.path.join(REPO, "meta-forgefirm", "recipes-forgefirm", "ffboot", "files", "ffboot")
+FFBOOT_SYNC = os.path.join(os.path.dirname(FFBOOT), "ffboot-sync")
 TAIL = 'main "$@"\nexit $?\n'
 
 
-def functions():
-    """ffboot up to its last two lines, which run main: its functions and
+def functions(path=FFBOOT):
+    """A script up to its last two lines, which run main: its functions and
     its constants, which the test then sets again."""
-    with open(FFBOOT, encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         text = f.read()
-    assert text.endswith(TAIL), "ffboot no longer ends by running main"
+    assert text.endswith(TAIL), "%s does not end by running main" % os.path.basename(path)
     return text[:-len(TAIL)]
 
 # The saved environment as name=value lines ($ENV_FILE). fw_setenv is
@@ -228,6 +234,61 @@ class FfbootTests(unittest.TestCase):
         self.assertIn("slot.b.version=xy", lines)
         self.assertIn("slot.b.incomplete=yes", lines)
         self.assertEqual([ln for ln in lines if ln.endswith(".next=yes")], ["slot.a.next=yes"])
+
+
+@unittest.skipUnless(shutil.which("sh") and os.name == "posix", "needs a POSIX sh")
+class FfbootSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ffboot-sync-test.")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.mkdir(self.bin)
+        self.src = os.path.join(self.tmp, "ffboot")
+        self.dst = os.path.join(self.tmp, "data-ffboot")
+        self.cmdline = os.path.join(self.tmp, "cmdline")
+        with open(self.src, "w", newline="\n") as f:
+            f.write("#!/bin/sh\necho this firmware's ffboot\n")
+        with open(self.dst, "w", newline="\n") as f:
+            f.write("#!/bin/sh\necho the installer's ffboot\n")
+        self.boot("/dev/mmcblk2p2")
+
+    def boot(self, root):
+        with open(self.cmdline, "w", newline="\n") as f:
+            f.write("console=ttymxc0,115200 root=%s rootwait ro\n" % root)
+
+    def sync(self):
+        script = '%s\nSRC="%s"\nDST="%s"\nCMDLINE="%s"\nKMSG=/dev/null\nmain start\necho "rc=$?"\n' % (
+            functions(FFBOOT_SYNC), self.src, self.dst, self.cmdline)
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
+        r = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        self.assertIn("rc=0", r.stdout, r.stderr)
+        return r.stdout + r.stderr
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def test_a_boot_from_an_emmc_slot_replaces_a_copy_that_differs(self):
+        out = self.sync()
+        self.assertEqual(self.read(self.dst), self.read(self.src), out)
+        self.assertTrue(os.stat(self.dst).st_mode & stat.S_IXUSR)
+        self.assertFalse(os.path.exists(self.dst + ".new"))
+
+    def test_a_card_boot_leaves_the_copy(self):
+        self.boot("/dev/mmcblk1p1")
+        before = self.read(self.dst)
+        out = self.sync()
+        self.assertEqual(self.read(self.dst), before, out)
+
+    def test_a_replacement_that_fails_leaves_the_old_copy_whole(self):
+        path = os.path.join(self.bin, "mv")
+        with open(path, "w", newline="\n") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(path, 0o755)
+        before = self.read(self.dst)
+        out = self.sync()
+        self.assertEqual(self.read(self.dst), before, out)
+        self.assertFalse(os.path.exists(self.dst + ".new"))
 
 
 if __name__ == "__main__":

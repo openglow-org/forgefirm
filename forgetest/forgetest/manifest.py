@@ -299,12 +299,18 @@ HOST_TESTED = [
     ("forgeext", "src/main.c", "forgeext:tests/run_test.py", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "src/fflog.*", "forgeext:tests/run_test.py", "forgeext:.github/workflows/build.yml"),
     ("forgeext", "CMakeLists.txt", "forgeext:tests/run_test.py", "forgeext:.github/workflows/build.yml"),
+    # The boot step that keeps /data/ffboot the same as the running slot's
+    # ffboot: replaced on an eMMC boot, left on a card boot, never left
+    # half-written.
+    ("ffboot", "ffboot-sync", "forgefirm:forgetest/tests/test_ffboot.py", "forgefirm:.github/workflows/forgetest-ci.yml"),
 ]
 
 # The host tests a component's rows may name outside its own repository:
 # (component, repository, glob of the test's path).
 HOST_TEST_ELSEWHERE = [
     ("grblhal-glowforge", "forgefirm", "scripts/bench/*"),
+    # ffboot's files are this repository's layer files.
+    ("ffboot", "forgefirm", "forgetest/tests/test_ffboot.py"),
 ]
 
 
