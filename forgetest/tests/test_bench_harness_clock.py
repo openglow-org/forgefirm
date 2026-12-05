@@ -45,7 +45,7 @@ BENCH = os.path.join(REPO, "scripts", "bench")
 # The harnesses grblHAL-glowforge's CI runs (its build.yml).
 HARNESSES = ("laser_stream_test", "laser_lifecycle_test", "z_envelope_test", "xy_mode_test",
              "planner_blocks_test", "ctlport_test", "mcode_test", "envelope_test",
-             "manual_home_test", "cool_report_test", "tray_test")
+             "manual_home_test", "cool_report_test", "tray_test", "code_inventory_test")
 STEP_S = 2.4        # a wall-clock step as a synced host takes it; each wait is given 2 s
 ANSWER_S = 0.1      # how long the stand-in takes to answer
 TIMEOUT_S = 2.0

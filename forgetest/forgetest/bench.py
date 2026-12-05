@@ -283,6 +283,17 @@ TOOLS = [
              "and a camera home in both modes hands the runner the same park. Imports its sender and port "
              "client from ctlport_test.py. A CI harness (the grblHAL repo): needs the host-built null-sink "
              "controller, not the machine, so it is not a bench-page tool."},
+    {"id": "code-inventory-test", "title": "Code inventory harness", "script": "code_inventory_test.py",
+     "safety": "dry", "where": "host", "ported": False, "args": [],
+     "desc": "Holds the grblHAL repo's tests/codes.json to the null-sink controller: every G form from G0 "
+             "to G199 and M form from M0 to M199, with and without a decimal, asked bare in check mode; "
+             "$ alone and every $ command the core and the driver register, asked bare; every setting $$ "
+             "lists, with its default, written back with its own value; and every realtime byte the core's "
+             "handler has a case for or the driver drops, with what it did. --write rewrites the file from "
+             "the controller. The site's "
+             "G-code reference is held to the file. Imports its sender from ctlport_test.py. A CI harness "
+             "(the grblHAL repo): needs the host-built null-sink controller, not the machine, so it is not "
+             "a bench-page tool."},
     {"id": "raster-dry", "title": "Dry top-speed raster per XY microstep mode", "script": "raster_dry.py",
      "safety": "dry", "where": "board", "ported": True,
      "args": [_arg("modes", "choice", "8 16 32", "the modes to run, in order", ["8", "16", "32", "8 16 32"])],
