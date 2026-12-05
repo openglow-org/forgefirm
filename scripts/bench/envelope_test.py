@@ -12,7 +12,13 @@ scripted sender and the port client of ctlport_test.py, homing manually
   1. envelope_x_mm and _y set the far edges at a home, and a jog past one
      is held at it (an unset key being the travel, and a key held
      to GFHOME_ENVELOPE_MIN_MM and to the travel plus
-     GFHOME_ENVELOPE_EXTRA_MM, are lens_home_test.c's in grblHAL-glowforge)
+     GFHOME_ENVELOPE_EXTRA_MM, are lens_home_test.c's in grblHAL-glowforge);
+     the travel itself, $130 and $131, is the machine's: after a home, a
+     write of another value at Idle (in each number form), in check mode,
+     E-stop or Alarm answers ok with a warning naming the setting and changes
+     nothing, and X and Y stay homed with their edges; the board's value,
+     a negative one, a number that is not whole, and a write under a jog
+     are the core's to answer
   2. the port's envelope open: refused before a home (error:homed); after
      one, the port's jogs reach the travel plus 30 mm for X and Y, and the
      port's state says the envelope is open; envelope apply puts the keys'
@@ -138,6 +144,62 @@ def saw_within(s, needle, seconds=2.0):
     while not s.sender.saw(needle) and time.monotonic() < end:
         time.sleep(0.05)
     return s.sender.saw(needle)
+
+
+def travel_write(s, line, want, warned):
+    """One travel write: its answer, and whether a warning line naming
+    the setting came with it (the setting's number, not the wording)."""
+    sid = "$%d" % int(float(re.match(r"\$([0-9.]+)", line).group(1)))
+    n = len(s.sender.other)
+    r = s.sender.send(line)
+    got = any(l.startswith("[MSG:Warning:") and (sid + " ") in l for l in s.sender.other[n:])
+    if r != want or got != warned:
+        fail("[travel] %s -> %s, %s (want %s, %s)" % (line, r, "a warning" if got else "no warning",
+                                                     want, "a warning" if warned else "no warning"))
+
+
+def test_travel(s):
+    """Rule 1's travel: $130 and $131 are the machine's. After a home, a
+    write of another travel is answered before the core stores it,
+    wherever the core would store one (Idle, check mode, E-stop, Alarm): ok, a
+    warning that names the setting, and nothing stored, so X and Y keep
+    their homed bits and the jogs past the bed are held at the edges. The
+    board's own value, a negative one and a number that is not whole are
+    the core's, and so is a write while a jog runs."""
+    conf(s)
+    home(s)
+    for line in ("$130=600", "$0130=600", "$130= 600", "$131=400"):
+        travel_write(s, line, "ok", True)
+    travel_write(s, "$131=%.0f" % TRAVEL_Y, "ok", False)
+    travel_write(s, "$130.5=600", "error:3", False)
+    travel_write(s, "$130=-%.0f" % TRAVEL_X, "error:4", False)
+    if s.sender.send("$C") != "ok":
+        fail("[travel] $C refused")
+    travel_write(s, "$130=600", "ok", True)
+    s.sender.send("$C")
+    s.sender.wait_state("Idle")
+    if s.sender.send("$130") != "ok" or not saw_within(s, "$130=%.3f" % TRAVEL_X):
+        fail("[travel] $130 does not read back %.3f after the writes" % TRAVEL_X)
+    edge(s, "X", TRAVEL_X - 1, TRAVEL_X + 25, TRAVEL_X, "travel")
+    edge(s, "Y", TRAVEL_Y - 1, TRAVEL_Y + 25, TRAVEL_Y, "travel")
+    if s.sender.send("$J=G90 G21 X100 F600") != "ok":
+        fail("[travel] the jog for the write under a jog was refused")
+    s.sender.wait_state("Jog", timeout=3)
+    travel_write(s, "$130=600", "error:8", False)
+    s.sender.realtime(b"\x85")
+    s.sender.wait_state("Idle")
+    s.sender.realtime(b"\x9f")          # E-stop; the reset after it leaves Alarm
+    s.sender.wait_state("Alarm", timeout=3)
+    travel_write(s, "$130=600", "ok", True)
+    s.sender.realtime(b"\x18")
+    time.sleep(0.5)
+    travel_write(s, "$130=600", "ok", True)
+    s.sender.send("$X")
+    s.sender.wait_state("Idle")
+    print("PASS [travel]: after a home, $130=600, $0130=600, $130= 600 and $131=400 at Idle, $130=600 in "
+          "check mode, in E-stop and in Alarm each answered ok with a warning naming the setting; $130 reads %.0f, and "
+          "the jogs past the bed were held at both edges; $131=279 was taken with no warning, $130.5= and "
+          "$130=-495 were the core's to refuse, and a write under a jog answered error:8" % TRAVEL_X)
 
 
 def test_measured(s):
@@ -493,6 +555,7 @@ def homed_cases():
     from a new one."""
     s = ct.Session(homed=True)
     try:
+        test_travel(s)
         test_measured(s)
         test_open_apply(s)
         test_sender_closes(s)

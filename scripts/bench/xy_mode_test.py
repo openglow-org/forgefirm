@@ -14,7 +14,8 @@ null-sink mode (no hardware, no root) over TCP, one process per config:
   1. no key: x32, $100/$101 = 213.333, and $110 stands; a $120 below
      its floor is refused, one at it taken, and a $0121= write below
      its floor is held at it; a G65 P1 write of $30 is refused, in
-     check mode too, and its read taken
+     check mode too, and its read taken; a write of a pinned setting
+     ($32, $9, $60, $394, $539) is put back with a warning naming it
   2. xy_microsteps = 16: 106.667; a typed $100 is overwritten on the
      spot; $110 is left alone under a tick that carries it
   3. GFSINK_RATE lowered under the mode's tick: $110/$111 are held at
@@ -203,12 +204,15 @@ def case_default():
         reply = s.send("G65 P1 Q30", 0.5)
         check(reply.strip().endswith("ok"), "a G65 P1 read is taken", "a G65 P1 read was refused (%r)" % reply)
         # A pinned setting's write answers ok and is put back: the sender
-        # is told which setting is the machine's.
-        reply = s.send("$32=0", 0.5)
-        got = s.setting("$32")
-        check("$32 is set by the machine" in reply and near(got, 1.0),
-              "a $32=0 write is put back and the sender told why",
-              "a $32=0 write left $32 at %.3f, or said nothing (%r)" % (got, reply))
+        # is told which setting is the machine's (a warning that names it).
+        for write, want in (("$32=0", 1.0), ("$9=0", 1.0), ("$60=0", 1.0), ("$394=1", 0.0),
+                            ("$539=1", 0.0)):
+            sid = write.split("=")[0]
+            reply = s.send(write, 0.5)
+            got = s.setting(sid)
+            check("[MSG:Warning: %s " % sid in reply and near(got, want),
+                  "a %s write is put back and the sender told which setting" % write,
+                  "a %s write left %s at %.3f, or named nothing (%r)" % (write, sid, got, reply))
     finally:
         s.close()
 
