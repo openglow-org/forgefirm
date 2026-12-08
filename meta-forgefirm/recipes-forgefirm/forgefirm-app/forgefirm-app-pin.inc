@@ -8,9 +8,9 @@
 # because the component entry already identifies the pinned source
 # (forgefirm-image-manifest.bbclass). The python3-gfhardware recipe in
 # meta-glowforge-bsp pins the same repository; move both together.
-SRCREV = "7d121bedbb830d18f3361a558538663b8452a6a0"
+SRCREV = "c50c01b5457af626b6fa9bcc48831d42b9d0eca4"
 
 # Bump PV with every SRCREV move: the hash-derived package version is not
 # monotonic on its own and buildhistory QA fails the build when it sorts
 # backwards.
-PV = "0.1.37+git"
+PV = "0.1.38+git"
