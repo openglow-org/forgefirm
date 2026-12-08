@@ -1590,8 +1590,8 @@ class Baseline:
             if red_standing:
                 continue
             if pulse not in (None, "0"):
-                # A pulsing LED swings its target between 0 and its level:
-                # the pulse is what says it was left on.
+                # A pulsing LED's target is the level it swings up to, 0
+                # included: the pulse is what says it was left on.
                 try:
                     write_led(name, 0)
                     act = "restored"

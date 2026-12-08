@@ -247,10 +247,10 @@ def drill_led():
     for n in names:
         led_wr(n, 'target', 0)
     time.sleep(2)
-    print('  button LEDs pulsing 300/300 ms for 4 s')
+    print('  button LEDs pulsing 300/300 ms between dark and 255 for 4 s')
     for n in names:
         if n.startswith('button_led_'):
-            led_wr(n, 'pulse_on', 300); led_wr(n, 'pulse_off', 300)
+            led_wr(n, 'target', 255); led_wr(n, 'pulse_on', 300); led_wr(n, 'pulse_off', 300)
     time.sleep(4)
     print('  restoring')
     for n, (t, on, off) in saved.items():

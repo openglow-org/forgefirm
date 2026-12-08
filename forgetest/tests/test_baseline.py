@@ -284,8 +284,8 @@ class BaselineTests(BaselineFixture, unittest.TestCase):
         self.assertEqual((posted, b.run_notices), ([], []))
 
     def test_a_pulsing_button_is_a_leftover_whatever_its_target_reads(self):
-        # A breathing LED's target swings between 0 and its level: the pulse
-        # is what says it was left on.
+        # A pulsing LED's target is the level it swings up to, 0 included:
+        # the pulse is what says it was left on.
         for name in baseline.BUTTON_LEDS:
             with open(self.leds + name + "/pulse_on", "w") as f:
                 f.write("1800")

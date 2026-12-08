@@ -364,8 +364,8 @@ def button_leds():
 
 def button_pulses():
     """The three button LEDs' pulse_on in milliseconds, or None where
-    unreadable. A pulsing LED's target swings between 0 and 255, so this is what
-    tells a pattern."""
+    unreadable. A pulsing LED's target is the level it swings up to, so this
+    is what tells a pattern."""
     out = []
     for name in BUTTON_LEDS:
         try:
