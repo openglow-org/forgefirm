@@ -376,12 +376,20 @@ def button_pulses():
     return out
 
 
+SMOKE_LIGHT = [0, 128, 255]         # forgectrl's led.h: the smoke clear's sky blue
+
+
 def button_lit():
     """True when any button LED is on or pulsing, False when all three read
-    0, None when none is readable."""
-    vals = [v for v in button_leds() + button_pulses() if v is not None]
+    0, None when none is readable. The cooling engine's smoke-clear light
+    (solid sky blue, nothing pulsing) reads False: it follows every armed
+    session for the length of the smoke clear and is no job's light."""
+    leds, pulses = button_leds(), button_pulses()
+    vals = [v for v in leds + pulses if v is not None]
     if not vals:
         return None
+    if leds == SMOKE_LIGHT and pulses == [0, 0, 0]:
+        return False
     return any(v > 0 for v in vals)
 
 

@@ -76,6 +76,7 @@ STATES = [
     ("a fault, named on the control panel: red, flashing slowly", (255, 0, 0), 1000, 1000, 160),
     ("a fault that is a danger while it lasts: red, flashing fast", (255, 0, 0), 240, 240, 160),
     ("the controller's alarm: solid red", (255, 0, 0), 0, 0, 64),
+    ("a job has ended and the fans clear its smoke: solid sky blue", (0, 128, 255), 0, 0, 64),
     ("setup waits for the press that accepts: breathing teal", (0, 180, 200), 1400, 1400, 16),
     ("setup ended with nothing recommended: solid green", (0, 255, 40), 0, 0, 64),
     ("nothing is asked of the operator: dark", (0, 0, 0), 0, 0, 64),
