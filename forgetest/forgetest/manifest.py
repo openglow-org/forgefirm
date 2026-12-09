@@ -148,6 +148,13 @@ HOST_TESTED = [
     # The M-code relay to the package that answers (the controller's side is
     # the null-sink mcode_test harness, under grblhal-glowforge's src/**).
     ("forgectrl", "src/mcode.*", "forgectrl:tests/mcode_test.c", "forgectrl:.github/workflows/build.yml"),
+    # What the running controller's light says, as forgectrl reads it from
+    # the GRBL controller's state file and the cloud client's report.
+    ("forgectrl", "src/indication.*", "forgectrl:tests/indication_test.c", "forgectrl:.github/workflows/build.yml"),
+    # The sound player's decisions: which sound a state plays, its repeats,
+    # the press that silences a fault's sound, the siren's level (the
+    # kernel's sound driver and its gate are motion.sound-gate's).
+    ("forgectrl", "src/sound.*", "forgectrl:tests/sound_test.c", "forgectrl:.github/workflows/build.yml"),
     # The digest primitives (SHA-256, HMAC, the constant-time compare) that
     # the advisories' hashes, the tokens and the camera key are made with.
     ("forgectrl", "src/sha256.*", "forgectrl:tests/sha256_test.c", "forgectrl:.github/workflows/build.yml"),

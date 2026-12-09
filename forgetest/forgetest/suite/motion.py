@@ -12,6 +12,7 @@ suite is the only Grbl client while a test runs.
 """
 import contextlib
 import datetime
+import errno
 import json
 import os
 import signal
@@ -229,6 +230,134 @@ def pacing(ctx):
               "parked Hold is not coarse-paced: %.1f%% (moving %.1f%%)", parked, moving)
     ctx.check(idle < 8.0, "idle CPU %.1f%%", idle)
     ctx.log("PASS: idle %.1f%%, moving %.1f%%, parked %.1f%%, hold/resume exact", idle, moving, parked)
+
+
+SOUND_DEVICE = "/dev/glowforge_sound"
+SOUND_SILENCE = 128             # the middle level: the PWM runs, nothing is heard
+
+
+def sound_int(attr):
+    v = hw.sysfs_read("sound/" + attr)
+    if v is None:
+        raise Failed("cannot read sound/%s" % attr)
+    return int(v)
+
+
+def sound_queue(fd, n):
+    """Queue @n samples of silence without blocking; the count taken, or
+    the errno's name when the driver refuses."""
+    try:
+        return os.write(fd, bytes([SOUND_SILENCE]) * n)
+    except BlockingIOError:
+        return 0
+    except OSError as e:
+        return errno.errorcode.get(e.errno, str(e.errno))
+
+
+def sound_wait_end(ctx, timeout):
+    """Seconds until sound/playing reads 0, or None."""
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        ctx.checkpoint()
+        if sound_int("playing") == 0:
+            return time.monotonic() - t0
+        time.sleep(0.005)
+    return None
+
+
+@test("motion.sound-gate", title="The speaker's device: a sound plays at its rate, a run start silences it, "
+                                 "and none starts under a run",
+      subsystem="motion", kind="auto", mode="grbl", est_min=1,
+      covers=_MOTION_COVERS, requires=["kernel.latch-locked-idle"],
+      steps=["Bed clear; the head needs 30 mm of free +X travel. The test plays silence: nothing is heard."],
+      description="The sound driver on the SoC's PWM and the gate between a sound and a run on the real "
+                  "engine, with samples at the middle level so nothing is heard. Half a second of samples "
+                  "plays for its own length (the PWM's FIFO interrupt takes them at the rate the driver "
+                  "reads) and the PWM does not run dry. Then, with a sound playing, a 30 mm move starts: "
+                  "by the first read that finds the engine running the sound is off and the driver has "
+                  "counted one silenced sound; a sound offered during the run is refused with EBUSY; "
+                  "after the run a sound plays again. The head returns to its start.")
+def sound_gate(ctx):
+    ev = ctx.evidence
+    dist, feed = 30.0, 600.0
+    ctx.check(os.path.exists(SOUND_DEVICE), "no %s: the module has no sound driver, or it did not load", SOUND_DEVICE)
+    rate = sound_int("rate")
+    lead_s = (sound_int("lead_ms") + sound_int("settle_ms")) / 1000.0
+    ev["rate_hz"] = rate
+    ctx.check(sound_int("playing") == 0, "a sound plays before the test starts")
+    fd = os.open(SOUND_DEVICE, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        # [1] A sound plays for its own length.
+        starved0 = sound_int("starved")
+        n = rate // 2
+        t0 = time.monotonic()
+        took = sound_queue(fd, n)
+        ctx.check(took == n, "the idle machine's sound took %s of %d samples", took, n)
+        ctx.check(sound_int("playing") == 1, "no sound plays right after the write")
+        end = sound_wait_end(ctx, 3.0)
+        ctx.check(end is not None, "the sound never ended")
+        played = time.monotonic() - t0
+        ev["played_s"] = round(played, 3)
+        ev["starved"] = sound_int("starved") - starved0
+        expect = n / float(rate) + lead_s
+        ctx.log("[1] %d samples at %d a second behind %.0f ms of lead and settle ended after %.3f s "
+                "(expect %.3f plus the end's 20 to 30 ms), the PWM dry %d time(s)",
+                n, rate, lead_s * 1000, played, expect, ev["starved"])
+        ctx.check(expect <= played <= expect + 0.15,
+                  "a sound of %.3f s played for %.3f s: the PWM does not take samples at the rate read", expect, played)
+        ctx.check(ev["starved"] <= 5, "the PWM ran dry %d times in half a second of sound", ev["starved"])
+
+        # [2] A run start silences a playing sound; none starts under the run.
+        with ctx.grbl() as g:
+            clean_slate(ctx, g)
+            g.command("M5")
+            g.command("G91")
+            start = g.status_report().get("MPos")
+            ctx.check(start, "no MPos in the status report")
+            cuts0 = sound_int("cuts")
+            took = sound_queue(fd, rate)            # a second of sound, queued whole
+            ctx.check(took == rate, "the sound before the move took %s of %d samples", took, rate)
+            ctx.check(sound_int("playing") == 1, "no sound plays before the move")
+            t0 = time.monotonic()
+            g.command("G1 X%.3f F%.0f" % (dist, feed), timeout=0.5)
+            seen = None
+            while time.monotonic() - t0 < 0.9:
+                if hw.sysfs_read("cnc/state") == "running":
+                    seen = (time.monotonic() - t0, sound_int("playing"), sound_int("cuts") - cuts0)
+                    break
+                time.sleep(0.001)
+            ctx.check(seen, "the engine did not read running within 0.9 s of the move, while the sound still played")
+            ev["running_after_s"] = round(seen[0], 3)
+            ev["playing_at_running"] = seen[1]
+            ev["cuts"] = seen[2]
+            under = sound_queue(fd, 200)
+            ev["sound_under_run"] = under
+            ctx.log("[2] engine running %.3f s after the move's line: playing %d, silenced %d; a sound under "
+                    "the run: %s", seen[0], seen[1], seen[2], under)
+            peak, states, st = wait_idle(ctx, g, 30)
+            ctx.check(ran(states), "the move did not run to Idle: %s", states)
+            g.command("G1 X%.3f F%.0f" % (-dist, feed), timeout=0.5)
+            wait_idle(ctx, g, 30)
+            g.command("G90")
+            final = g.status_report().get("MPos")
+            ev["final_drift_mm"] = round(final[0] - start[0], 3) if final else None
+        machine_idle(ctx)
+        ctx.check(seen[1] == 0, "a sound still played with the engine running")
+        ctx.check(seen[2] == 1, "the driver counted %d silenced sound(s) at the run's start, not 1", seen[2])
+        ctx.check(under == "EBUSY", "a sound offered under a run was answered %s, not EBUSY", under)
+        ctx.check(sound_int("playing") == 0, "a sound plays after the run with none written")
+
+        # [3] After the run a sound plays again.
+        after = sound_queue(fd, rate // 10)
+        ctx.check(after == rate // 10, "the sound after the run took %s of %d samples", after, rate // 10)
+        ctx.check(sound_wait_end(ctx, 2.0) is not None, "the sound after the run never ended")
+        ctx.check(ev["final_drift_mm"] is not None and abs(ev["final_drift_mm"]) < 0.05,
+                  "the head is %s mm from its start", ev["final_drift_mm"])
+        ctx.log("PASS: a sound plays at its rate, a run start silences it, none starts under a run")
+    finally:
+        os.close(fd)
+        if hw.sysfs_read("sound/playing") == "1":
+            hw.sysfs_write("sound/stop", 1)
 
 
 @test("motion.jog-roundtrip", title="Motion quality: bounded jogs, max rate, diagonal, hold/resume, "

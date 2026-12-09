@@ -75,6 +75,38 @@ TOOLS = [
              "under the takeover (forgectrl's liveness probe and crash watch read the same part) and refuses "
              "while anything can arm; nothing here commands motion. st_accel is bound again on every exit, "
              "an Abort included, and a rebind that did not take exits 1. CSV to /tmp/accel.csv."},
+    {"id": "button-colors", "title": "Button color viewer", "script": "button_colors.py",
+     "safety": "dry", "where": "board", "ported": True,
+     "args": [_arg("mode", "choice", "walk", "walk = every named color in turn, show = one color, states = the "
+                   "lights the firmware writes, names = the list", ["walk", "show", "states", "names"]),
+              _arg("color", "str", "white", "show: a name, or R,G,B", flag="--color"),
+              _arg("pattern", "choice", "solid", "solid / breathe / blink / flash / fast",
+                   ["solid", "breathe", "blink", "flash", "fast"], flag="--pattern"),
+              _arg("seconds", "float", None, "how long each light stays (show 10, walk 3, states 6)",
+                   flag="--seconds")],
+     "desc": "Puts a color and a pattern on the button to judge it by eye: the fourteen named colors, any "
+             "R,G,B, and every light the firmware writes as its owner writes it. Stops the controller "
+             "through forgectrl while it shows a light (an idle machine only; a running controller writes "
+             "its own light back within a second) and starts it again; the LEDs are put back as found."},
+    {"id": "sound-player", "title": "Sound player", "script": "sound_player.py",
+     "safety": "dry", "where": "board", "ported": True,
+     "args": [_arg("mode", "choice", "walk", "walk = every sound in turn, play = one sound, tone = one tone, "
+                   "status = the driver's numbers, names = the list", ["walk", "play", "tone", "status", "names"]),
+              _arg("sound", "str", "beep", "play: a name from names", flag="--sound"),
+              _arg("volume", "float", 60.0, "0 to 100", flag="--volume"),
+              _arg("times", "int", 1, "play: how many times", flag="--times"),
+              _arg("hz", "float", 880.0, "tone: pitch, 50 to 6000", flag="--hz"),
+              _arg("ms", "float", 400.0, "tone: length, 10 to 5000", flag="--ms"),
+              _arg("wave", "choice", "sine", "tone: sine / square / saw", ["sine", "square", "saw"],
+                   flag="--wave"),
+              _arg("prescale", "int", None, "the driver's clock divider for this run, 1 to 4",
+                   flag="--prescale"),
+              _arg("lead_ms", "int", None, "the silent lead for this run, 0 to 500", flag="--lead-ms"),
+              _arg("settle_ms", "int", None, "the silence after the amplifier's enable for this run, 0 to 500",
+                   flag="--settle-ms")],
+     "desc": "Puts a sound on the speaker to judge it by ear: a set of named sounds made here, or one tone "
+             "of a chosen pitch, length and wave, at a chosen volume. The driver plays only while no run "
+             "plays, and a run start silences a sound at once; the driver's settings are put back as found."},
     # -- board-side, takeover / scope ------------------------------------------
     {"id": "pwm-sweep", "title": "LASER_PWM scope sweep", "script": "pwm_sweep.py",
      "safety": "scope", "where": "board", "ported": True,
