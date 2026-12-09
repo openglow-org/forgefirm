@@ -187,12 +187,23 @@ def test_fail_holds(s):
     s.sender.wait_state("Hold", timeout=5)
     if not s.sender.saw("M161: the exhaust did not start: the job is held"):
         fail("[fail] the sender got no [MSG:] of why the job is held")
+    want = '"indication":{"lamp":"act","why":"mcode"}'
+    text, end = "", time.monotonic() + 8
+    while want not in text and time.monotonic() < end:
+        try:
+            with open(os.path.join(s.workdir, "grbl.state")) as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        time.sleep(0.1)
+    if want not in text:
+        fail("[fail] the published state does not say the job is held at an M-code: %s" % text.strip())
     s.sender.realtime(b"~")
     s.sender.wait_state("Idle", timeout=5)
     if s.sender.send("G0 X1") != "ok":
         fail("[fail] the job did not go on after the resume")
-    print("PASS [fail]: an answer that the work was not done held the job with its words; a cycle "
-          "start resumed it")
+    print("PASS [fail]: an answer that the work was not done held the job with its words, the published "
+          "state naming the M-code; a cycle start resumed it")
 
 
 def test_reset_ends_wait(s):

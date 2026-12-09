@@ -196,6 +196,7 @@ No other failure runs a case again.
 Usage: laser_lifecycle_test.py [path-to-binary]
        (default ./build-native/grblHAL_glowforge)
 """
+import json
 import os
 import re
 import shutil
@@ -1534,9 +1535,11 @@ def test_lid_cancel_from_hold():
 def test_lid_policy_hold():
     """lid_policy = hold: the lid parks the job in Door, and the window
     closes with the lid (rule 32: the lid set the hardware button latch,
-    which only a press clears). Once the lid is closed a cycle start asks
-    for the press, and the press re-arms the job and resumes it; the job
-    never runs on with the latch set."""
+    which only a press clears). The published indication says the lid
+    while it is open and, with the lid closed again, the press, written at
+    the change and not at the next heartbeat. Once the lid is closed a
+    cycle start asks for the press, and the press re-arms the job and
+    resumes it; the job never runs on with the latch set."""
     s = Session("lid-hold", disarm_s=60, switches=SW_CLOSED, conf_extra="lid_policy = hold\n")
     try:
         start_armed_move(s, "lid-hold", gcode="G1 X20 F60")
@@ -1550,8 +1553,21 @@ def test_lid_policy_hold():
             fail("[lid-hold] the hold policy canceled the job")
         if s.disarmed_count() != disarmed + 1:
             fail("[lid-hold] the lid left the window open over the button latch it set")
+        # The indication changes here with the state still Door. The file
+        # is written at the change: a file left to the heartbeat carries a
+        # time 5 s or more after the one before it.
+        st = read_state(s, '"indication":{"lamp":"act","why":"lid"}')
+        if '"indication":{"lamp":"act","why":"lid"}' not in st:
+            fail("[lid-hold] the published state does not say the lid is open: %s" % st.strip())
+        wrote = json.loads(st)["ts_mono"]
         s.set_switches(SW_CLOSED)
-        time.sleep(0.5)
+        st = read_state(s, '"indication":{"lamp":"press","why":"pause"}')
+        if '"indication":{"lamp":"press","why":"pause"}' not in st:
+            fail("[lid-hold] with the lid closed again the published state does not ask for the press: %s"
+                 % st.strip())
+        if '"state":"Door"' not in st or json.loads(st)["ts_mono"] - wrote > 4.0:
+            fail("[lid-hold] the indication's change waited for the heartbeat (%.3f s after the file "
+                 "before it): %s" % (json.loads(st)["ts_mono"] - wrote, st.strip()))
         prompts, armed = s.count(RESUME_PROMPT), s.armed_count()
         s.sock.sendall(b"~")
         if not wait_for_new(s.log, RESUME_PROMPT, prompts, 5, s.sock):
@@ -1572,8 +1588,8 @@ def test_lid_policy_hold():
 
 def test_sender_change_during_rearm_cancels():
     """Rule 13: a sender change while a re-arm waits for the press
-    cancels the re-arm; the press resumes nothing and the job stays
-    held; the new sender's ~ prompts afresh."""
+    cancels the re-arm and the job stays held; a press then asks for a
+    re-arm of its own and, still down under it, is that re-arm's consent."""
     s = Session("rearm-sender-change", disarm_s=60, switches=SW_CLOSED)
     try:
         start_armed_move(s, "rearm-sender-change", gcode="G1 X30 F120")
@@ -1588,35 +1604,32 @@ def test_sender_change_during_rearm_cancels():
             fail("[rearm-sender-change] the resume did not prompt for the button")
         # A second sender change, inside the re-arm wait. The cancel is
         # reported at the disconnect, to nobody (output with no client is
-        # discarded), so the evidence is what the press does next: nothing.
+        # discarded), so the evidence is the published state: no wait.
         s.sock.close()
         time.sleep(0.5)
         s.sock = s.connect()
         st = read_state(s, '"connected":true')
         if '"arming":false' not in st:
             fail("[rearm-sender-change] the re-arm wait survived the sender change: %r" % st)
-        # A press now is the machine's resume button for the new sender:
-        # it resumes nothing and arms nothing, it opens a fresh re-arm
-        # prompt of its own (the displaced consent is gone), and only a
-        # second press, against that prompt, re-arms the held job.
+        # A press now is the machine's resume button for the new sender.
+        # The displaced consent is gone: the press opens a re-arm prompt
+        # of its own, and, still down once the latch is unlocked, it is
+        # that re-arm's consent, so the one press re-arms the held job.
         before = s.armed_count()
         prompts = s.count(RESUME_PROMPT)
-        s.press_button()
-        read_avail(s.sock, s.log, 1.0)
-        if s.armed_count() != before or not s.state().startswith("Hold"):
-            fail("[rearm-sender-change] a press after the canceled re-arm resumed the job "
-                 "(armed %d -> %d, state %s)" % (before, s.armed_count(), s.state()))
-        if not wait_for_new(s.log, RESUME_PROMPT, prompts, 3, s.sock):
-            fail("[rearm-sender-change] the press after the cancel did not open a fresh re-arm prompt")
         s.press_button()
         end = time.monotonic() + 10
         while time.monotonic() < end and s.armed_count() != before + 1:
             read_avail(s.sock, s.log, 0.2)
+        if s.count(RESUME_PROMPT) != prompts + 1:
+            fail("[rearm-sender-change] the press after the cancel did not open a re-arm prompt of its own")
         if s.armed_count() != before + 1:
-            fail("[rearm-sender-change] the second press did not re-arm the held job")
+            fail("[rearm-sender-change] the press after the cancel did not re-arm the held job")
+        if not s.wait_state("Run", 3):
+            fail("[rearm-sender-change] the re-armed job did not resume (state %s)" % s.state())
         s.sock.sendall(b"\x18")
         print("PASS [rearm-sender-change]: the sender change canceled the re-arm; the next press "
-              "resumed nothing and prompted afresh, and the press after it re-armed")
+              "prompted afresh and, still down under its own re-arm, re-armed and resumed the job")
     finally:
         s.close()
 
