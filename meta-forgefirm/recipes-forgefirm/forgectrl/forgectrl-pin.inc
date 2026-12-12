@@ -6,5 +6,5 @@
 # only SRCREV and PV here - the image manifest leaves *-pin.inc out of the
 # layer content hash because the component entry already identifies the
 # pinned source (forgefirm-image-manifest.bbclass).
-SRCREV = "2c4cf4378350c6dd0e9078f7bf190d4d6451b17b"
-PV = "0.1.47"
+SRCREV = "c8649e301d27af26567273ece1fb78ad70b52452"
+PV = "0.1.48"
