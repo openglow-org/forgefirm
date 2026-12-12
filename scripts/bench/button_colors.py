@@ -29,7 +29,10 @@ orange breathes as orange.
 Runs on the board. forgectrl writes the button whenever the light it shows
 changes, so the tool stops the controller through forgectrl for the time it
 shows a light (an idle machine only) and starts it again at the end; the
-LEDs are put back as they were found on every exit.
+LEDs are put back as they were found on every exit. It starts from a dark
+button only: a light forgectrl shows (a fault's red flash, the smoke
+clear's sky blue) can end while the tool runs, and forgectrl would not
+write over the copy the tool put back.
 """
 import argparse
 import sys
@@ -167,6 +170,9 @@ def main():
 
     gfbench.exit_on_signal()
     found = {ch: {a: led_rd(ch, a) for a in ("target", "speed", "pulse_on", "pulse_off")} for ch in (1, 2, 3)}
+    if any(int(attrs["target"]) or int(attrs["pulse_on"]) for attrs in found.values()):
+        sys.exit("the button is lit: wait until it is dark (a fault acknowledged, the smoke clear over); "
+                 "nothing was written")
     stopped = False
 
     def leds_back():

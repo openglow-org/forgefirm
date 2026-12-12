@@ -210,13 +210,22 @@ def main():
         wr("stop", 1)
 
     def settings_back():
-        for _ in range(50):             # a setting is taken only while no sound plays
-            if rd("playing") == "0":
-                break
-            time.sleep(0.1)
+        # A setting is taken only while no sound plays, and forgectrl's
+        # player can start one at any moment: each write follows a stop,
+        # and is made again when a sound got in between.
         for name, value in found.items():
+            for _ in range(50):
+                if rd(name) == value:
+                    break
+                try:
+                    wr("stop", 1)
+                    wr(name, value)
+                except OSError as e:
+                    if e.errno != errno.EBUSY:
+                        raise
+                    time.sleep(0.1)
             if rd(name) != value:
-                wr(name, value)
+                raise OSError(errno.EBUSY, "%s stays %s, found %s" % (name, rd(name), value))
 
     try:
         if args.prescale is not None:

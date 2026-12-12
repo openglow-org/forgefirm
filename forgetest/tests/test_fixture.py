@@ -710,6 +710,8 @@ class ButtonReaderTests(unittest.TestCase):
         self.assertFalse(hw.button_lit(), "the smoke clear's sky blue is no job's light")
         self.lamp((0, 0), (128, 0), (254, 0))                 # another solid color
         self.assertTrue(hw.button_lit())
+        self.lamp((0, 0), (128, 1800), (255, 1800))           # the sky blue's levels, pulsing
+        self.assertTrue(hw.button_lit())
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs a FIFO for the switches' event device")
     def test_a_lid_edge_is_not_a_press(self):

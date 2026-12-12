@@ -284,9 +284,19 @@ def sound_gate(ctx):
     rate = sound_int("rate")
     lead_s = (sound_int("lead_ms") + sound_int("settle_ms")) / 1000.0
     ev["rate_hz"] = rate
-    ctx.check(sound_int("playing") == 0, "a sound plays before the test starts")
-    fd = os.open(SOUND_DEVICE, os.O_WRONLY | os.O_NONBLOCK)
+    # The device takes one opener, and forgectrl's sound player is the
+    # other: it is opened first, so no sound of the player's starts under
+    # the checks below, and one the player already wrote plays out.
+    fds = []
+
+    def take():                         # EBUSY while the player holds it: not yet
+        fds.append(os.open(SOUND_DEVICE, os.O_WRONLY | os.O_NONBLOCK))
+        return True
+
+    ctx.check(ctx.wait_for(take, 5, 0.1) is not None, "the sound device could not be opened for 5 s")
+    fd = fds[0]
     try:
+        ctx.check(sound_wait_end(ctx, 5.0) is not None, "a sound still plays 5 s after the device was opened")
         # [1] A sound plays for its own length.
         starved0 = sound_int("starved")
         n = rate // 2
