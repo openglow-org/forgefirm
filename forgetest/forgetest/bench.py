@@ -300,8 +300,10 @@ TOOLS = [
      "desc": "The manual homing provider and the motor release on the null-sink controller: $H under manual "
              "ships nothing and declares X0 Y0 with the soft limits on and Z kept; while the motors are "
              "released every motion source is refused and ships nothing, $X and a soft reset do not unlock "
-             "it, and only $ME and a manual $H write the energize, once each; the port's panel operations "
-             "do the same with the sender's count exact. Imports its sender and port client from "
+             "it, and only the operator's own act writes the energize, once: $ME, a manual $H, a press of "
+             "the button, or the lid closing; a manual $H over energized motors releases them for the home "
+             "and that release's end declares it; the port's panel operations do the same with the sender's "
+             "count exact. Imports its sender and port client from "
              "ctlport_test.py. A CI harness (the grblHAL repo): needs the host-built null-sink controller, "
              "not the machine, so it is not a bench-page tool."},
     {"id": "tray-test", "title": "Crumb tray mode harness", "script": "tray_test.py",

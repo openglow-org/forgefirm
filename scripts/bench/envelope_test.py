@@ -68,7 +68,8 @@ TRAVEL_X, TRAVEL_Y, EXTRA = 495.0, 279.0, 30.0
 
 def conf(s, **keys):
     with open(os.path.join(s.workdir, "forgefirm.conf"), "w") as f:
-        f.write("cool_fan_grace_s = 0\nlaser_disarm_s = 30\nhoming_mode = manual\n")
+        # manual_home_release off: a manual $H declares home at once
+        f.write("cool_fan_grace_s = 0\nlaser_disarm_s = 30\nhoming_mode = manual\nmanual_home_release = 0\n")
         for k, v in keys.items():
             f.write("%s = %s\n" % (k, v))
 

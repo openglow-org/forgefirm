@@ -82,6 +82,8 @@ STATES = [
     ("a fault that is a danger while it lasts: red, flashing fast", (255, 0, 0), 240, 240, 160),
     ("the controller's alarm: solid red", (255, 0, 0), 0, 0, 160),
     ("a job has ended and the fans clear its smoke: solid sky blue", (0, 128, 255), 0, 0, 160),
+    ("the X and Y motors are released, and the lid closing or a press energizes them: blinking magenta",
+     (255, 0, 255), 240, 240, 160),
     ("setup waits for the press that accepts: breathing teal", (0, 180, 200), 1400, 1400, 16),
     ("setup ended with nothing recommended: solid green", (0, 255, 40), 0, 0, 160),
     ("nothing is asked of the operator: dark", (0, 0, 0), 0, 0, 160),

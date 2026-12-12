@@ -2079,7 +2079,7 @@ def test_manual_home_closes_the_window():
     """Rule 22: a manual home runs at Idle, so the poll's homing-state
     close never sees it; the home itself closes the window."""
     s = Session("manual-home-closes", disarm_s=60, switches=SW_CLOSED,
-                conf_extra="homing_mode = manual\n")
+                conf_extra="homing_mode = manual\nmanual_home_release = 0\n")
     try:
         arm_by_press(s, "manual-home-closes")
         send_line(s.sock, "G1 X2 F600", s.log)

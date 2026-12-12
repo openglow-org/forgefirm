@@ -439,7 +439,9 @@ class Session:
         self.workdir = tempfile.mkdtemp(prefix="ctlport-")
         conf = os.path.join(self.workdir, "forgefirm.conf")
         with open(conf, "w") as f:
-            f.write("cool_fan_grace_s = 0\nlaser_disarm_s = 30\nhoming_mode = manual\n" + conf_extra)
+            # manual_home_release off: a manual $H declares home at once
+            f.write("cool_fan_grace_s = 0\nlaser_disarm_s = 30\nhoming_mode = manual\n"
+                    "manual_home_release = 0\n" + conf_extra)
         for fname, text in (state_files or {}).items():
             with open(os.path.join(self.workdir, fname), "w") as f:
                 f.write(text)

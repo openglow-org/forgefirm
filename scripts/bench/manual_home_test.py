@@ -48,6 +48,14 @@ operator's own $ME or a manual $H energizes it:
      a manual home declares minus manual_home_* and a camera home declares
      gfcloud_home_*, which may be negative, with the envelope reaching back
      to it
+ 10. with manual_home_release on (the default; the cases above run with it
+     off) a manual $H that finds the motors energized releases them for the
+     home, and the release's end, by $ME, by a second $H, or by the port's
+     energize, energizes once and declares home. A release $MD made ends
+     in no home
+ 11. the operator at the machine ends a release as $ME does: a press of the
+     button, or the lid going from open to closed. A home's release then
+     declares home; one $MD made only energizes
 
 The cases stand on a home: a check that fails after a starve dropped the
 homing reference runs them once more from a new controller (ctlport_test's
@@ -78,8 +86,11 @@ RUN, HOLD = ("135", "22"), ("33", "5")     # the X and Y run and hold currents
 REFUSAL_WAIT_S = 20.0
 
 
+LID_CLOSED, BUTTON = 1 << 3, 1 << 2     # the switch word's bits (glowforge_switch_map.h)
+
+
 class Session:
-    def __init__(self):
+    def __init__(self, switches=False):
         self.workdir = tempfile.mkdtemp(prefix="manual-home-")
         self.conf = os.path.join(self.workdir, "forgefirm.conf")
         self.dump = os.path.join(self.workdir, "stream.bin")
@@ -94,6 +105,10 @@ class Session:
                    GFSINK_ATTR_LOG=self.attr_log, FFLOG_STDERR="1")
         env.pop("GFSINK", None)
         env.pop("GF_SWITCH_FILE", None)
+        if switches:                    # the lid closed, the button up
+            self.switch_file = os.path.join(self.workdir, "switches")
+            self.set_switches(LID_CLOSED)
+            env["GF_SWITCH_FILE"] = self.switch_file
         self.env = env
         self.launch()
         self.sender = Sender(PORT)
@@ -120,12 +135,30 @@ class Session:
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.watch = ct.WATCH = ct.StderrWatch(self.proc, "manual-home", homed=True)
 
-    def set_mode(self, mode, extra=""):
-        """The driver re-reads the file at every $H."""
+    def set_mode(self, mode, extra="", release=False):
+        """The driver re-reads the file at every $H. manual_home_release is
+        off unless release: a manual $H then declares home at once."""
         with open(self.conf, "w") as f:
             f.write("cool_fan_grace_s = 0\nlaser_disarm_s = 1\nhoming_mode = %s\n"
-                    "gfcloud_home_cmd = touch %s\n%s"
-                    % (mode, os.path.join(self.workdir, RUNNER_MARK), extra))
+                    "gfcloud_home_cmd = touch %s\n%s%s"
+                    % (mode, os.path.join(self.workdir, RUNNER_MARK),
+                       "" if release else "manual_home_release = 0\n", extra))
+
+    def set_switches(self, word):
+        """The switch word the controller reads at its next poll, replaced
+        whole."""
+        with open(self.switch_file + ".new", "w") as f:
+            f.write("%d\n" % word)
+        os.replace(self.switch_file + ".new", self.switch_file)
+
+    def wait_port(self, want, timeout=10.0):
+        """The port's state once want(state) holds, or the last one read."""
+        end = time.monotonic() + timeout
+        st = self.port.state()
+        while not want(st) and time.monotonic() < end:
+            time.sleep(0.05)
+            st = self.port.state()
+        return st
 
     def motion_ticks(self):
         """Step and FIRE ticks shipped so far (a byte with bit 7 set is a power byte)."""
@@ -718,6 +751,114 @@ def test_offsets_belong_to_their_provider(s):
           "(-4.5, 3.25); the envelope reached back to the camera home on X and stopped at the origin on Y")
 
 
+def homed_at_zero(st):
+    return (not st["released"] and st["state"] == "Idle" and st["homed"] & 3 == 3
+            and st["mpos"][0] == 0 and st["mpos"][1] == 0)
+
+
+def home_release(s, tag, send):
+    """A manual $H over energized motors, sent by send(): the motors are
+    released for the home, with one write."""
+    s.sender.send("$J=G91 X7 Y3 F3000")         # the home to come is declared somewhere new
+    s.sender.wait_state("Idle")
+    s.wait_hold()
+    before = len(s.attr_writes())
+    notices = s.sender.saw(NOTICE)
+    if send() != "ok":
+        fail("[%s] the home over energized motors was refused" % tag)
+    st = s.port.state()
+    if not st["released"] or st["state"] != "Alarm" or st["homed"] & 3:
+        fail("[%s] the home did not release the motors and drop the reference: %r" % (tag, st))
+    if s.attr_writes()[before:] != [("0", "0")] or s.sender.saw(NOTICE) != notices:
+        fail("[%s] the release wrote %r, or a home was declared before its end"
+             % (tag, s.attr_writes()[before:]))
+    if refused(s, "$J=G91 X5 F600") is None:
+        fail("[%s] a jog was taken over the home's release" % tag)
+    return before, notices
+
+
+def home_declared(s, tag, before, notices):
+    st = s.wait_port(homed_at_zero)
+    if not homed_at_zero(st):
+        fail("[%s] the release's end did not energize and declare X0 Y0: %r" % (tag, st))
+    if s.attr_writes()[before:] != [("0", "0"), ("33", "5")] or s.sender.saw(NOTICE) != notices + 1:
+        fail("[%s] the end wrote %r, or did not tell the sender of the home once"
+             % (tag, s.attr_writes()[before:]))
+    if os.path.exists(os.path.join(s.workdir, "motors.released")):
+        fail("[%s] the marker stands after the home" % tag)
+
+
+def test_home_release(s):
+    """Rule 10: manual_home_release on. A manual $H releases for the home
+    and each end of that release declares it; $MD's release ends in none."""
+    s.set_mode("manual", release=True)
+    s.sender.wait_state("Idle")
+    for tag, start, end in (
+            ("home-release $ME", lambda: s.sender.send("$H"), lambda: s.sender.send("$ME")),
+            ("home-release $H", lambda: s.sender.send("$H"), lambda: s.sender.send("$H")),
+            ("home-release port", lambda: s.port.request("home"), lambda: s.port.request("energize"))):
+        s.quiet()                               # the port takes no command right behind a sender's line
+        before, notices = home_release(s, tag, start)
+        s.quiet()
+        r = end()
+        if r != "ok":
+            fail("[%s] the end of the release got %r" % (tag, r))
+        home_declared(s, tag, before, notices)
+
+    s.sender.send("$J=G91 X7 Y3 F3000")
+    s.sender.wait_state("Idle")
+    s.wait_hold()
+    notices = s.sender.saw(NOTICE)
+    if s.sender.send("$MD") != "ok" or s.sender.send("$ME") != "ok":
+        fail("[home-release] $MD and $ME were refused")
+    st = s.port.state()
+    if st["released"] or st["state"] != "Idle" or st["homed"] & 3 or s.sender.saw(NOTICE) != notices:
+        fail("[home-release] a release $MD made ended in a home: %r" % st)
+    s.set_mode("manual")
+    print("PASS [home-release]: a manual $H released the motors for the home, through the sender and "
+          "the port; $ME, a second $H, and the port's energize each energized once "
+          "and declared X0 Y0; $MD's release ended in no home")
+
+
+def test_release_ends_at_the_machine(s):
+    """Rule 11: the button and the lid closing end a release as $ME does."""
+    s.set_mode("manual", release=True)
+    s.sender.wait_state("Idle")
+
+    def press():
+        s.set_switches(LID_CLOSED | BUTTON)
+        time.sleep(0.15)
+        s.set_switches(LID_CLOSED)
+        return "ok"
+
+    def lid():
+        s.set_switches(0)
+        time.sleep(0.3)
+        if not s.port.state()["released"]:
+            fail("[at-the-machine] the lid opening ended the release")
+        s.set_switches(LID_CLOSED)
+        return "ok"
+
+    for tag, end in (("at-the-machine button", press), ("at-the-machine lid", lid)):
+        before, notices = home_release(s, tag, lambda: s.sender.send("$H"))
+        end()
+        home_declared(s, tag, before, notices)
+
+    for tag, end in (("at-the-machine button, $MD", press), ("at-the-machine lid, $MD", lid)):
+        s.sender.send("$J=G91 X7 Y3 F3000")
+        s.sender.wait_state("Idle")
+        s.wait_hold()
+        notices = s.sender.saw(NOTICE)
+        if s.sender.send("$MD") != "ok":
+            fail("[%s] $MD was refused" % tag)
+        end()
+        st = s.wait_port(lambda st: not st["released"])
+        if st["released"] or st["state"] != "Idle" or st["homed"] & 3 or s.sender.saw(NOTICE) != notices:
+            fail("[%s] the release $MD made did not end energized, idle and unreferenced: %r" % (tag, st))
+    print("PASS [at-the-machine]: a press and the lid closing each ended a home's release in the home, "
+          "and a release $MD made energized only; the lid opening ended nothing")
+
+
 def cases():
     """Every case, on one controller (and the one its restart case starts):
     a check that fails after a host starve dropped the homing reference
@@ -734,6 +875,12 @@ def cases():
         test_stop_block_offsets(s)
         test_origin_jog_cancel(s)
         test_offsets_belong_to_their_provider(s)
+        test_home_release(s)
+    finally:
+        s.close()
+    s = Session(switches=True)
+    try:
+        test_release_ends_at_the_machine(s)
     finally:
         s.close()
 

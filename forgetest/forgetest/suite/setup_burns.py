@@ -110,9 +110,9 @@ def anchor_stops():
 def home_offset_remedy(ctx):
     """What brings the head to its home against the stops, from what the
     next manual home reads: with no manual home offset, a home there;
-    with one, Set home here moves the head off the stops to X0 Y0, so the
-    head is pushed there with the motors released, and the release ends
-    with Energize motors."""
+    with one, a home moves the head off the stops to X0 Y0, so the head
+    is pushed there under a release that ends in no home: Release motors
+    ($MD), ended by the lid closing."""
     s = ctx.forgectrl.settings() or {}
     raw = [str(s.get(key) or "").strip() for key in HOME_OFFSET_KEYS]
 
@@ -123,9 +123,9 @@ def home_offset_remedy(ctx):
             return False
     if no_offset(raw[0]) and no_offset(raw[1]):
         return "home it there before the burn"
-    return ("with manual_home_x %s and manual_home_y %s, Set home here moves the head off the stops to X0 Y0; "
-            "release the motors, push the head against the stops, and end the release with Energize motors "
-            "($ME), not with Set home here, before the burn" % (raw[0] or "blank", raw[1] or "blank"))
+    return ("with manual_home_x %s and manual_home_y %s, a home moves the head off the stops to X0 Y0; "
+            "release the motors with Release motors ($MD), not with Home ($H), push the head against the "
+            "stops, and close the lid before the burn" % (raw[0] or "blank", raw[1] or "blank"))
 
 
 def referenced(status):
