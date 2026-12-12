@@ -1331,10 +1331,10 @@ class RootfsLintTests(unittest.TestCase):
         self.put("etc/default/timestamp", "TIMESTAMP_FILE=/data/forgefirm/timestamp\n")
         self.put("etc/init.d/bootmisc.sh", "#!/bin/sh\n[ -f /etc/default/timestamp ] && . /etc/default/timestamp\n",
                  mode=0o755)
-        for name in ("slotmigrate", "mountall.sh", "forgefirm-data"):
+        for name in ("slotmigrate", "mountall.sh", "forgefirm-data", "ffboot-sync"):
             self.put("etc/init.d/" + name, "#!/bin/sh\n", mode=0o755)
         os.makedirs(self.path("etc/rcS.d"))
-        for link in ("S02slotmigrate", "S03mountall.sh", "S04forgefirm-data", "S36bootmisc.sh"):
+        for link in ("S02slotmigrate", "S03mountall.sh", "S04forgefirm-data", "S05ffboot-sync", "S36bootmisc.sh"):
             os.symlink("../init.d/" + link[3:], self.path("etc/rcS.d/" + link))
         # what the images carry beside the files the dbus and firmware
         # rules refuse: the D-Bus library, the i.MX6 Solo's VPU blob and
@@ -1419,6 +1419,14 @@ class RootfsLintTests(unittest.TestCase):
 
     def test_an_image_without_forgefirm_data_fails(self):
         os.remove(self.path("etc/init.d/forgefirm-data"))
+        self.assertFails("data-order")
+
+    def test_ffboot_sync_ahead_of_the_data_mount_fails(self):
+        os.rename(self.path("etc/rcS.d/S05ffboot-sync"), self.path("etc/rcS.d/S02ffboot-sync"))
+        self.assertFails("data-order")
+
+    def test_ffboot_sync_that_no_boot_starts_fails(self):
+        os.remove(self.path("etc/rcS.d/S05ffboot-sync"))
         self.assertFails("data-order")
 
     def test_no_logging_init_script_fails(self):

@@ -40,6 +40,8 @@
 #              that reads /data/forgefirm: one that names the folder, or
 #              names an /etc/default file that does (bootmisc.sh's
 #              timestamp, urandom's seed). The links sort in that order.
+#              ffboot-sync, which writes /data/ffboot, is on the image and
+#              rcS starts it after mountall.sh.
 #   logging    a ForgeFIRM logging init script is on the image
 #              (forgefirm-logging or forgefirm-logrotate).
 #   watchdog   no userspace watchdog init script (/etc/init.d/watchdog):
@@ -230,6 +232,8 @@ for l in "$root"/etc/rcS.d/S*; do
     esac
     [ -z "$reads" ] || before "rcS.d runs forgefirm-data before ${name}, which reads /data/forgefirm" "$data" "$name"
 done
+[ -x "$root/etc/init.d/ffboot-sync" ] || fail data-order "/etc/init.d/ffboot-sync is not on the image"
+before "rcS.d mounts /data before ffboot-sync" "$(link rcS.d S mountall.sh)" "$(link rcS.d S ffboot-sync)"
 order=
 
 # --------------------------------------------------------------- logging

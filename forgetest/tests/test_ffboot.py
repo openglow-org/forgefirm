@@ -256,9 +256,9 @@ class FfbootSyncTests(unittest.TestCase):
         with open(self.cmdline, "w", newline="\n") as f:
             f.write("console=ttymxc0,115200 root=%s rootwait ro\n" % root)
 
-    def sync(self):
-        script = '%s\nSRC="%s"\nDST="%s"\nCMDLINE="%s"\nKMSG=/dev/null\nmain start\necho "rc=$?"\n' % (
-            functions(FFBOOT_SYNC), self.src, self.dst, self.cmdline)
+    def sync(self, arg="start"):
+        script = '%s\nSRC="%s"\nDST="%s"\nCMDLINE="%s"\nKMSG=/dev/null\nmain %s\necho "rc=$?"\n' % (
+            functions(FFBOOT_SYNC), self.src, self.dst, self.cmdline, arg)
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
         r = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, timeout=60)
         self.assertIn("rc=0", r.stdout, r.stderr)
@@ -273,6 +273,29 @@ class FfbootSyncTests(unittest.TestCase):
         self.assertEqual(self.read(self.dst), self.read(self.src), out)
         self.assertTrue(os.stat(self.dst).st_mode & stat.S_IXUSR)
         self.assertFalse(os.path.exists(self.dst + ".new"))
+
+    def test_a_boot_from_the_other_emmc_slot_replaces_it_too(self):
+        self.boot("/dev/mmcblk2p1")
+        out = self.sync()
+        self.assertEqual(self.read(self.dst), self.read(self.src), out)
+
+    def test_an_empty_ffboot_on_the_slot_leaves_the_copy(self):
+        open(self.src, "w").close()
+        before = self.read(self.dst)
+        out = self.sync()
+        self.assertEqual(self.read(self.dst), before, out)
+
+    def test_a_copy_that_matches_is_not_written(self):
+        shutil.copyfile(self.src, self.dst)
+        os.utime(self.dst, ns=(10**18, 10**18))
+        out = self.sync()
+        self.assertEqual(os.stat(self.dst).st_mtime_ns, 10**18, out)
+        self.assertEqual(out.strip(), "rc=0")
+
+    def test_a_stop_writes_nothing(self):
+        before = self.read(self.dst)
+        out = self.sync("stop")
+        self.assertEqual(self.read(self.dst), before, out)
 
     def test_a_card_boot_leaves_the_copy(self):
         self.boot("/dev/mmcblk1p1")
