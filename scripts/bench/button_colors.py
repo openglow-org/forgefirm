@@ -18,7 +18,7 @@ walk     every named color in turn, its name printed as it comes up.
 states   every light the firmware writes, each exactly as its owner
          writes it.
 
-Patterns: solid, breathe (1.8 s up, 1.8 s down, a slow fade), blink (0.35 s
+Patterns: solid, breathe (0.8 s up, 0.8 s down, a slow fade), blink (0.35 s
 on, 0.35 s off), flash (1 s on, 1 s off) and fast (0.24 s on, 0.24 s off).
 
 A pattern that is not solid is the LED trigger's own pulse on every lit
@@ -26,8 +26,8 @@ channel, written once and left to the kernel, as the firmware's writers
 leave theirs: each channel swings between dark and its own level, so an
 orange breathes as orange.
 
-Runs on the board. A running controller writes its own light back within a
-second, so the tool stops the controller through forgectrl for the time it
+Runs on the board. forgectrl writes the button whenever the light it shows
+changes, so the tool stops the controller through forgectrl for the time it
 shows a light (an idle machine only) and starts it again at the end; the
 LEDs are put back as they were found on every exit.
 """
@@ -58,8 +58,8 @@ COLORS = [
 
 # pattern: (on_ms, off_ms, speed)
 PATTERNS = {
-    "solid": (0, 0, 64),
-    "breathe": (1800, 1800, 12),
+    "solid": (0, 0, 160),
+    "breathe": (800, 800, 40),
     "blink": (350, 350, 160),
     "flash": (1000, 1000, 160),
     "fast": (240, 240, 160),
@@ -69,17 +69,19 @@ PATTERNS = {
 # says, (r, g, b) targets, on_ms, off_ms, speed). Each is the trigger's
 # own pulse, written once.
 STATES = [
-    ("a press starts or resumes the job: breathing white", (200, 255, 255), 1800, 1800, 12),
-    ("the machine is working: solid white", (200, 255, 255), 0, 0, 64),
-    ("the job waits on the machine and goes on by itself: solid amber", (255, 110, 0), 0, 0, 64),
+    ("a press arms the laser and starts or continues the job: breathing green", (0, 255, 0), 800, 800, 40),
+    ("the laser is armed and the job runs: solid green", (0, 255, 0), 0, 0, 160),
+    ("armed and paused, a press resumes the job: blinking green", (0, 255, 0), 240, 240, 160),
+    ("the head moves with the laser not armed: solid white", (200, 255, 255), 0, 0, 160),
+    ("the job waits on the machine and goes on by itself: solid amber", (255, 110, 0), 0, 0, 160),
     ("something away from the button is wanted: blinking amber", (255, 110, 0), 350, 350, 160),
     ("a fault, named on the control panel: red, flashing slowly", (255, 0, 0), 1000, 1000, 160),
     ("a fault that is a danger while it lasts: red, flashing fast", (255, 0, 0), 240, 240, 160),
-    ("the controller's alarm: solid red", (255, 0, 0), 0, 0, 64),
-    ("a job has ended and the fans clear its smoke: solid sky blue", (0, 128, 255), 0, 0, 64),
+    ("the controller's alarm: solid red", (255, 0, 0), 0, 0, 160),
+    ("a job has ended and the fans clear its smoke: solid sky blue", (0, 128, 255), 0, 0, 160),
     ("setup waits for the press that accepts: breathing teal", (0, 180, 200), 1400, 1400, 16),
-    ("setup ended with nothing recommended: solid green", (0, 255, 40), 0, 0, 64),
-    ("nothing is asked of the operator: dark", (0, 0, 0), 0, 0, 64),
+    ("setup ended with nothing recommended: solid green", (0, 255, 40), 0, 0, 160),
+    ("nothing is asked of the operator: dark", (0, 0, 0), 0, 0, 160),
 ]
 
 
@@ -106,7 +108,7 @@ def targets(rgb, speed):
 def show(label, rgb, on_ms, off_ms, speed, seconds):
     """The pattern written once, the kernel keeping it up: the pulse on
     every lit channel."""
-    print("%-58s R %3d  G %3d  B %3d" % (label, rgb[0], rgb[1], rgb[2]), flush=True)
+    print("%-72s R %3d  G %3d  B %3d" % (label, rgb[0], rgb[1], rgb[2]), flush=True)
     targets(rgb, speed)
     if on_ms and off_ms:
         for ch in (1, 2, 3):

@@ -685,15 +685,19 @@ class ButtonReaderTests(unittest.TestCase):
                 with open(os.path.join(self.leds, name, attr), "w") as f:
                     f.write("%d\n" % val)
 
-    def test_the_button_asks_only_while_all_three_breathe(self):
+    def test_the_button_asks_only_while_its_green_pulses_alone(self):
         hw = runner_mod.hw
         self.assertIsNone(hw.button_asks(), "no LED readable")
-        self.lamp((0, 1800), (255, 1800), (40, 1800))         # breathing white
-        self.assertTrue(hw.button_asks())
-        self.lamp((0, 300), (0, 0), (0, 0))                   # the red flash
-        self.assertFalse(hw.button_asks())
-        self.lamp((254, 0), (254, 0), (254, 0))               # solid white
-        self.assertFalse(hw.button_asks())
+        for pulse in (800, 240):                              # breathing green, blinking green
+            self.lamp((0, 0), (255, pulse), (0, 0))
+            self.assertTrue(hw.button_asks())
+        for other in (((0, 300), (0, 0), (0, 0)),             # the red flash
+                      ((0, 0), (255, 1400), (128, 1400)),     # setup's breathing teal
+                      ((255, 340), (110, 340), (0, 0)),       # blinking amber
+                      ((0, 0), (255, 0), (0, 0)),             # solid green
+                      ((200, 0), (255, 0), (255, 0))):        # solid white
+            self.lamp(*other)
+            self.assertFalse(hw.button_asks(), other)
 
     def test_a_pulsing_led_is_lit_whatever_its_target_reads(self):
         hw = runner_mod.hw

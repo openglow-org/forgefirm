@@ -116,7 +116,7 @@ CRASH_KEYS = ("cool_accel_x_alert", "cool_accel_y_alert", "cool_accel_abort")
                              ("kernel-module-glowforge", "src/cnc_*.h")],
       requires=["motion.deadman"], actions=["button"],
       steps=["Bed clear, lid closed, 40 mm of free +X travel. Nothing fires: the job is dark (S0).",
-             "Press the physical button when it lights white, once. The head moves and stops on "
+             "Press the physical button when it breathes green, once. The head moves and stops on "
              "its own; the controller restarts."],
       description="The engine's fail tiers (a lid IR fire signal, a head crash signal) do not "
                   "leave the job to the controller: after the kernel writes (motion stopped, the "
@@ -210,10 +210,9 @@ def fail_tier_stop(ctx):
         ev["result"]["after_session"] = {k: cs.get(k) for k in ("verdict", "fire_ok", "attention")}
         ctx.check(cs.get("verdict") == "ACK" and cs.get("fire_ok") is False,
                   "the crash fault does not block the next job: %s", cs)
-        # The red flash is the engine's, put back on its 1 Hz pass over
-        # whatever wrote across it (led.c led_keep); the new controller's
-        # start writes the lamp dark once, so the flash is judged over three
-        # of the engine's passes, not at one instant.
+        # The red flash is the engine's and stands over every other light
+        # (led.c); it is judged over three of the engine's passes, not at
+        # one instant.
         seen = []
 
         def red_flash():

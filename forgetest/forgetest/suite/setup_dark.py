@@ -21,7 +21,7 @@ from .setup import wiz, Restore, INTAKE_KEY
 
 POLL_S = 1.0
 # What the machine's own press prompt says, used when it sends no text.
-PRESS_TEXT = "The button is lit white. Press it now: the laser fires after your press."
+PRESS_TEXT = "The button breathes green. Press it now: the laser fires after your press."
 # How long the purge fan's current is given to come up after the airflow
 # check switches it back on. The bench reference draws its off current
 # (74) for the first seconds and settles near 630.

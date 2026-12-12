@@ -177,8 +177,8 @@ def press_withheld(fixture, press, fc):
     its request goes out (Context.act's judge). The arm press's policy: a
     press that can arm a job or resume a paused one is the box's only where
     the bench opted in (arm_press). No other press is made while the button
-    asks for one, or while it cannot be read: a controller breathes it white
-    only while a job waits for its arm or resume press (hw.button_asks). A
+    asks for one, or while it cannot be read: its green pulses alone only
+    while a job waits for its arm or resume press (hw.button_asks). A
     pause press takes the beam off and is the box's while the kernel reads
     running; with the kernel not playing, or not read, it could resume or
     arm, and is withheld. A plain press is the box's while the cooling
@@ -628,7 +628,7 @@ class Context:
         self.log("ACT %s %s: done after %.1f s", channel, state, dt)
         return dt
 
-    def press_now(self, text="The button is lit white. Press it now: the laser fires after your press."):
+    def press_now(self, text="The button breathes green. Press it now: the laser fires after your press."):
         """The arm press, at the moment the machine says it is waiting.
 
         A check that runs a job opens a `press` prompt of its own when
@@ -704,8 +704,8 @@ class Context:
 
     def _clear_when_taken(self, lit_timeout=ARM_LIT_WAIT_S):
         """Take the arm notice down the moment the press is taken: the
-        controller lights the button white for its arm wait and puts it out
-        at the press. Without this the notice stood until the test's next
+        button breathes green through the arm wait and stops asking at the
+        press. Without this the notice stood until the test's next
         step, and an operator who still saw it pressed again, which pauses
         the job. A notice replaced meanwhile is left alone. The watch lives
         only as long as the notice it guards and the run: a notice cleared
@@ -743,7 +743,7 @@ class Context:
 
         threading.Thread(target=watch, daemon=True, name="forgetest-arm-notice").start()
 
-    def arm_press(self, text="The button lights white: press it to arm. The machine fires after your press.",
+    def arm_press(self, text="The button breathes green: press it to arm. The machine fires after your press.",
                   lit_timeout=60):
         """The arm cue of a live test. A person's press by default: a
         standing notice until the caller clears it. The fixture presses

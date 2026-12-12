@@ -34,7 +34,9 @@ from .motion import kernel_start, check_kernel_returned, Watch
 _LASER_COVERS = [("grblhal-glowforge", "src/**"), ("kernel-module-glowforge", "**"),
                  ("forgectrl", "src/super.c"), ("forgectrl", "src/cool.c"), ("forgectrl", "src/btnres.*"),
                  ("forgectrl", "src/status.c"), ("forgectrl", "src/main.c"),
-                 ("forgectrl", "src/lenshome.*")]
+                 ("forgectrl", "src/lenshome.*"),
+                 # the button's light, which the arm press and the dark check read
+                 ("forgectrl", "src/led.*"), ("forgectrl", "src/indication.*")]
 
 
 ARM_CUE = ("LIVE FIRE. Eye protection on. Exhaust on. Extinguisher in reach. "
@@ -470,7 +472,7 @@ def wait_disarm(ctx, timeout):
       requires=["kernel.latch-locked-idle", "kernel.k1-k2", "motion.jog-roundtrip"],
       actions=["button"],
       steps=["Scrap under the head with 20 mm of free +X and +Y travel; lid closed; exhaust on.",
-             "Press the physical button when it lights white (the arm).",
+             "Press the physical button when it breathes green (the arm).",
              "At the end, confirm the square the laser marked, all four sides: the one judgment "
              "by eye in the campaign, the calibration of the sensor witnesses."],
       description="A 20 mm square outline at S400/F600 in dynamic laser mode with a 2 s dwell "
@@ -693,7 +695,7 @@ RAPID_MIN_READS = 4         # the fewest samples with the count (and with the HV
       covers=_LASER_COVERS + [("forgectrl", "src/main.c")],
       requires=["laser.emission-witness", "motion.deadman"], actions=["button"],
       steps=["Scrap under the head with 40 mm of free +X and +Y travel; lid closed; exhaust on.",
-             "Press the physical button when it lights white - twice over the test, once per burn. "
+             "Press the physical button when it breathes green - twice over the test, once per burn. "
              "Each burn is cut short by the test; the sample trails judge the stops."],
       description="Both ways an armed job is killed, on one setup. Expected: mid-burn "
                   "POST /controller/stop - the supervisor writes cnc/stop and relocks before the "
@@ -809,7 +811,7 @@ def armed_kill(ctx):
       requires=["laser.emission-witness"],
       actions=["button", "lid"],
       steps=["Scrap under the head with 40 mm of free +X and +Y travel; lid closed; exhaust on.",
-             "Press the physical button when it lights white (arm). Once the cut is under way the "
+             "Press the physical button when it breathes green (arm). Once the cut is under way the "
              "test asks for a press (pause), then another (resume), then for the lid: open it and "
              "leave it open until the head has come back, then close it.",
              "A pause longer than the armed window's idle grace (about a minute) closes the window; "

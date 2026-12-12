@@ -394,13 +394,17 @@ def button_lit():
 
 
 def button_asks():
-    """True when the button breathes white, which a controller does only while
-    a job waits for the press; False in any other pattern, solid white under a
-    moving machine among them; None when no LED's pattern is readable."""
+    """True when the button's green pulses alone: breathing green (a press
+    arms the laser and starts or continues the job) or blinking green (a
+    press resumes an armed, paused job), which the button shows only while a
+    job waits for the press. False in any other pattern, a solid light and
+    setup's breathing teal among them; None when an LED's pattern is not
+    readable."""
     vals = button_pulses()
-    if all(v is None for v in vals):
+    if any(v is None for v in vals):
         return None
-    return all(v is not None and v > 0 for v in vals)
+    red, green, blue = vals
+    return green > 0 and red == 0 and blue == 0
 
 
 # ----------------------------------------------------------- the button

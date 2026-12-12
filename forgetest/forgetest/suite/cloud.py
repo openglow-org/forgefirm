@@ -73,7 +73,9 @@ _MACHINE_RUN = _CLIENT + [
     ("python3-gfhardware", "gfhardware/leds.py"),
     ("python3-gfhardware", "gfhardware/cooling.py"),
     ("python3-gfutilities", "gfutilities/service/offline.py"),
-    ("python3-gfutilities", "gfutilities/puls/**")] + _SUPERVISOR
+    ("python3-gfutilities", "gfutilities/puls/**"),
+    # the button's light, which the arm press and the dark check read
+    ("forgectrl", "src/led.*"), ("forgectrl", "src/indication.*")] + _SUPERVISOR
 
 # The service and the machine on the homing path: the real session, the
 # hunt with its captures and motions, the web-service homing from GRBL
@@ -1091,7 +1093,7 @@ def offline_start_print(ctx, off, action_id, path, offset, settings=None):
     press arms it and the run starts. Returns the 'starting run' line."""
     off.print_ready(action_id, path, settings)
     wait_button_wait(ctx, offset, 120)
-    ctx.act("button", "press", text="The button is lit white: the press arms the print and the "
+    ctx.act("button", "press", text="The button breathes green: the press arms the print and the "
             "head starts to move. Nothing fires: the job commands no laser.",
             until=lambda: wait_print_running(ctx, offset, 0.1) is not None, timeout=180)
     got = wait_print_running(ctx, offset, 10)
@@ -1332,7 +1334,7 @@ OFFLINE_STEP = ("The machine in cloud mode under the OFFLINE service (the test s
                 "fires on). Nothing on the bed is needed. The client is left offline in cloud "
                 "mode; the next test that needs the service, a mode switch, or a controller "
                 "restart brings the service back.")
-ARM_STEP = ("Press the physical button when it lights white (the arm) - once per print. The "
+ARM_STEP = ("Press the physical button when it breathes green (the arm) - once per print. The "
             "latch is unlocked from then to the end of the run, so the test is a live one even "
             "though the job carries no laser command.")
 
@@ -1349,11 +1351,12 @@ RESUME_REFUSED = "resume refused"
 # the judgment of what it did (check_pause_resume) follows the wait.
 PRESS_TIMEOUT_S = 90
 # The resume press: a print paused longer than laser_disarm_s (60 s by
-# default) is locked and disarmed, and a press after that re-arms it and
-# resumes nothing. The wait ends inside that grace, so a late press is the
-# act's own timeout, not a missing resume.
+# default) is locked and disarmed, and a press after that re-arms it
+# first: it resumes only if it is held to the unlock. The wait ends inside
+# that grace, so a late press is the act's own timeout, not a missing
+# resume.
 RESUME_PRESS_S = 55
-RESUME_PRESS_CUE = "Press within a minute: after that the print locks and needs two presses."
+RESUME_PRESS_CUE = "Press within a minute: after that the print locks."
 # A pause's stop and backward run, from the press to "paused at".
 PAUSE_SETTLE_S = 30
 CLOUD_STEP = ("Cloud credentials configured; the machine in cloud mode (the test switches once from "
@@ -1628,10 +1631,10 @@ def pause_resume_body(ctx, ev, offset):
     # button breathes; otherwise the operator's, asked in the same words.
     if ctx.arm_press(text="Press Print in the Glowforge app as soon as it says the machine is ready (scrap "
                           "on the bed, lid closed, a SMALL engrave or score job of about 30 s), and press "
-                          "the button when it lights white.", lit_timeout=600):
+                          "the button when it breathes green.", lit_timeout=600):
         ctx.notice("Press Print in the Glowforge app as soon as it says the machine is ready (scrap on the "
                    "bed, lid closed, a SMALL engrave or score job of about 30 s). The bench presses the "
-                   "button when it lights white, then pauses and resumes the print: hands off the button.")
+                   "button when it breathes green, then pauses and resumes the print: hands off the button.")
     got = wait_print_running(ctx, offset, 600)
     ctx.clear_notice()
     ctx.check(got, "the print never reached its run within 600 s (not started, or the button not pressed)")
@@ -1878,6 +1881,7 @@ def oversize_stream_body(ctx, ev, off, job, offset, before):
               "the device was left in live-feed mode after the job ended")
     ctx.check(hw.sysfs_int("cnc/underruns", 0) == before,
               "the cancel produced an underrun")
+    ctx.wait_for(lambda: hw.button_lit() is False, 2)
     ev["button_dark"] = hw.button_lit()
     ctx.check(ev["button_dark"] is False, "the button is still lit after the cancel (%s)", ev["button_dark"])
     settle_cloud(ctx, offset)

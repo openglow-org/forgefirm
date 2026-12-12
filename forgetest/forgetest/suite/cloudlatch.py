@@ -48,7 +48,7 @@ def kernel_running():
       requires=["cloud.lid-interlock-abort"], actions=["button"],
       steps=[cloud.OFFLINE_STEP,
              "Bed clear (the job is dark: a square the laser is never commanded on). Press the "
-             "button once when it lights white, and not again: a second press would pause the "
+             "button once when it breathes green, and not again: a second press would pause the "
              "print."],
       description="The hardware's own button latch is set by the kernel's laser lock and cleared "
                   "only by a press taken with the lock released; while it is set nothing can fire. "
