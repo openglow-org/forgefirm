@@ -141,8 +141,9 @@ def judge_beam(ctx, b, what="the burn"):
 
 def check_button_dark(ctx, ev, key="button_dark", settle_s=5.0):
     """The button commanded dark (the LEDs' target level) within a few
-    seconds: the controller writes it a moment after the cancel or the
-    disarm it reports."""
+    seconds: forgectrl puts it out a moment after the controller's lamp
+    says off at the cancel or the disarm. The smoke clear's sky blue that
+    follows an armed session is no job's light (hw.button_lit)."""
     dt = ctx.wait_for(lambda: hw.button_lit() is False, settle_s)
     lit = hw.button_lit()
     ev[key] = lit
@@ -814,8 +815,8 @@ def armed_kill(ctx):
              "Press the physical button when it breathes green (arm). Once the cut is under way the "
              "test asks for a press (pause), then another (resume), then for the lid: open it and "
              "leave it open until the head has come back, then close it.",
-             "A pause longer than the armed window's idle grace (about a minute) closes the window; "
-             "the resume then lights the button again and waits for a press."],
+             "A pause longer than the armed window's idle grace (about a minute) closes the window: "
+             "the button then breathes green, and one press arms the laser again and resumes the cut."],
       description="The machine's own controls during one armed burn, in the order the factory uses "
                   "them. Press: the job feed-holds, emission stops, and the latch stays UNLOCKED "
                   "with the armed window open - a pause is not a cancel. Press again: the cut "

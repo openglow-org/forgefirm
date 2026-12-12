@@ -1351,10 +1351,10 @@ RESUME_REFUSED = "resume refused"
 # the judgment of what it did (check_pause_resume) follows the wait.
 PRESS_TIMEOUT_S = 90
 # The resume press: a print paused longer than laser_disarm_s (60 s by
-# default) is locked and disarmed, and a press after that re-arms it
-# first: it resumes only if it is held to the unlock. The wait ends inside
-# that grace, so a late press is the act's own timeout, not a missing
-# resume.
+# default) is locked and disarmed, and the one press after that arms it
+# again before it resumes, through the engine's acknowledgment. The wait
+# ends inside that grace, so the press judged here resumes an armed print,
+# and a late press is the act's own timeout, not a missing resume.
 RESUME_PRESS_S = 55
 RESUME_PRESS_CUE = "Press within a minute: after that the print locks."
 # A pause's stop and backward run, from the press to "paused at".
@@ -1526,7 +1526,7 @@ def _dark_print(ctx, ev, off, job, offset, fc):
     ev["latch_locked_at_button"] = latch_locked()
     ctx.check(ev["latch_locked_at_button"] is False,
               "the latch is locked at the button wait: the press could not count")
-    ctx.act("button", "press", text="The button is lit: press it. The print runs dark and finishes.",
+    ctx.act("button", "press", text="The button breathes green: press it. The print runs dark and finishes.",
             until=lambda: wait_print_running(ctx, offset, 0.1) is not None, timeout=PRESS_TIMEOUT_S)
     run = wait_print_running(ctx, offset, 60)
     ctx.check(run is not None, "the print did not start after the press")

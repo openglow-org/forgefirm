@@ -98,7 +98,7 @@ def _button_latch(ctx, ev, off, job, offset):
               "the lock is still held while the button is asked for: a press now would not count")
     ctx.check(ev["at_button"]["button_latch"] == 1,
               "the button latch reads %s before any press", ev["at_button"]["button_latch"])
-    ctx.act("button", "press", text="The button is lit: press it once. The print runs dark and "
+    ctx.act("button", "press", text="The button breathes green: press it once. The print runs dark and "
             "finishes. Do not press again.",
             until=lambda: cloud.wait_print_running(ctx, offset, 0.1) is not None,
             timeout=cloud.PRESS_TIMEOUT_S)
