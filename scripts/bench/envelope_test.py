@@ -18,7 +18,9 @@ scripted sender and the port client of ctlport_test.py, homing manually
      E-stop or Alarm answers ok with a warning naming the setting and changes
      nothing, and X and Y stay homed with their edges; the board's value,
      a negative one, a number that is not whole, and a write under a jog
-     are the core's to answer
+     are the core's to answer; a program move whose X or Y target lies
+     past an edge and rounds to the edge's own step runs to the edge with
+     no alarm, and one that rounds to a step past the edge raises ALARM:2
   2. the port's envelope open: refused before a home (error:homed); after
      one, the port's jogs reach the travel plus 30 mm for X and Y, and the
      port's state says the envelope is open; envelope apply puts the keys'
@@ -201,6 +203,45 @@ def test_travel(s):
           "check mode, in E-stop and in Alarm each answered ok with a warning naming the setting; $130 reads %.0f, and "
           "the jogs past the bed were held at both edges; $131=279 was taken with no warning, $130.5= and "
           "$130=-495 were the core's to refuse, and a write under a jog answered error:8" % TRAVEL_X)
+
+
+def test_edge_step(s):
+    """Rule 1's edge on the step grid: a program move's X or Y target that
+    lies past an edge of the bed and rounds to the edge's own step (0.002
+    mm past, under half a step in every microstep mode) is the edge: the
+    move is taken, no alarm comes, and the head stands on the edge. A
+    target that rounds to a step past the edge (0.010 mm) raises ALARM:2
+    and moves nothing."""
+    conf(s)
+    home(s)
+    far = (TRAVEL_X, TRAVEL_Y)
+    for line, want in (("G91 G1 X-0.002 F6000", (0.0, 0.0)), ("G91 G1 Y-0.002 F6000", (0.0, 0.0)),
+                       ("G90 G0 X%.3f Y%.3f" % (TRAVEL_X + 0.002, TRAVEL_Y + 0.002), far)):
+        alarms = s.sender.saw("ALARM:2")
+        r = s.sender.send(line)
+        s.sender.wait_state("Idle")
+        got = s.port.state()["mpos"][:2]
+        if r != "ok" or s.sender.saw("ALARM:2") != alarms or max(abs(got[i] - want[i]) for i in (0, 1)) > 0.001:
+            fail("[edge-step] %s -> %s, %d alarm(s), the head at X%.4f Y%.4f (want ok, none, X%.3f Y%.3f)"
+                 % (line, r, s.sender.saw("ALARM:2") - alarms, got[0], got[1], want[0], want[1]))
+    alarms, asked = s.sender.saw("ALARM:2"), s.sender.saw("Reset to continue")
+    s.sender.sock.sendall(b"G91 G1 X0.010 F6000\n")
+    end = time.monotonic() + 5.0
+    while s.sender.saw("Reset to continue") == asked and time.monotonic() < end:
+        time.sleep(0.05)                # the core takes a reset once it has asked for one
+    if s.sender.saw("ALARM:2") != alarms + 1 or s.sender.saw("Reset to continue") == asked:
+        fail("[edge-step] a move to a step past the far edge raised no ALARM:2")
+    s.sender.realtime(b"\x18")
+    time.sleep(0.5)
+    if s.sender.send("$X") != "ok":
+        fail("[edge-step] $X refused after the travel alarm's reset")
+    s.sender.wait_state("Idle")
+    got = s.port.state()["mpos"][:2]
+    if max(abs(got[i] - far[i]) for i in (0, 1)) > 0.001:
+        fail("[edge-step] after the refused move the head stands at X%.4f Y%.4f, not on the far edges" % (got[0], got[1]))
+    s.sender.send("G90")
+    print("PASS [edge-step]: program moves to 0.002 mm past X0, Y0 and both far edges ran to the edges with no "
+          "alarm; a move to 0.010 mm past the far X edge raised ALARM:2 and moved nothing")
 
 
 def test_measured(s):
@@ -557,6 +598,7 @@ def homed_cases():
     s = ct.Session(homed=True)
     try:
         test_travel(s)
+        test_edge_step(s)
         test_measured(s)
         test_open_apply(s)
         test_sender_closes(s)
