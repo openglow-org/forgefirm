@@ -146,9 +146,9 @@ def _jpeg_size(data):
                   "far smaller), a second snapshot with the lid lamp switched off differs from it "
                   "and is smaller (the capture is live, not a frame the pipeline is re-serving, "
                   "and the lamp lights what the camera sees), and the MJPEG stream starts and "
-                  "stops. A capture marked background=1 yields to a viewer: while the stream is "
-                  "open it is refused in words, the operator's own unmarked capture is still "
-                  "served, and once the viewer stops the background capture is served again. A "
+                  "stops. A viewer refuses no capture: while the lid stream is open, a capture "
+                  "of the head camera marked background=1 is served, the stream then runs on, on "
+                  "the lid camera, and the operator's own unmarked capture is served too. A "
                   "background value that is neither 0 nor 1 is refused.")
 def snapshot(ctx):
     fc = ctx.forgectrl
@@ -203,10 +203,10 @@ def snapshot(ctx):
     ctx.log("stream: %s, first %d bytes", ctype, len(chunk))
     ctx.check("multipart" in ctype and b"\xff\xd8" in chunk, "stream is not an MJPEG multipart")
 
-    # A capture nobody is waiting for yields to one somebody is: a
-    # snapshot borrows the mux and stutters a running stream, which is a
-    # price worth paying for an operator and not for a program. The
-    # stream above is closed by now, so one is opened and held here.
+    # A viewer refuses no capture, a program's (background=1) included. One
+    # of the head camera borrows the path from the lid stream: the stream
+    # pauses for the frame and then runs on. The stream above is closed by
+    # now, so one is opened and held here.
     bad = fc.get("/cam/snapshot", params={"cam": "lid", "background": "maybe"})
     ev["background_bad_value"] = bad
     ctx.check(bad[0] == 400, "background=maybe -> %s", bad)
@@ -224,25 +224,30 @@ def snapshot(ctx):
             ctx.sleep(0.25)
         ev["clients_while_watching"] = (watching or {}).get("clients")
         ctx.check(watching, "no viewer was counted while the stream was held: %s", body_)
-        st_, why = fc.get("/cam/snapshot", params={"cam": "lid", "res": "half", "background": "1"})
-        ev["background_while_watched"] = [st_, why]
-        ctx.log("background capture while a viewer watches -> %s %s", st_, why)
-        ctx.check(st_ == 409, "a background capture did not yield to a viewer: %s %s", st_, why)
+        st_, data_ = fc.get("/cam/snapshot", params={"cam": "head", "res": "half", "background": "1"}, raw=True)
+        ev["background_while_watched"] = [st_, len(data_ or b"")]
+        ctx.log("background capture of the head camera while a viewer watches the lid -> %s (%d bytes)",
+                st_, len(data_ or b""))
+        ctx.check(st_ == 200 and data_ and data_[:2] == b"\xff\xd8",
+                  "a background capture was not served while a viewer watched: %s %s", st_, (data_ or b"")[:120])
+        _, first = fc.get("/cam/status")
+        then = None
+        for _ in range(40):
+            ctx.sleep(0.25)
+            _, then = fc.get("/cam/status")
+            if (isinstance(first, dict) and isinstance(then, dict)
+                    and then.get("frames", 0) > first.get("frames", 0)):
+                break
+        ev["stream_after_background"] = [first, then]
+        ctx.check(isinstance(first, dict) and isinstance(then, dict) and then.get("cam") == "lid"
+                  and then.get("clients") and then.get("frames", 0) > first.get("frames", 0),
+                  "the lid stream did not run on after the background capture: %s then %s", first, then)
         st_, data_ = fc.get("/cam/snapshot", params={"cam": "lid", "res": "half"}, raw=True)
         ev["operator_while_watched"] = [st_, len(data_ or b"")]
         ctx.check(st_ == 200 and data_ and data_[:2] == b"\xff\xd8",
                   "the operator's own capture was refused while watching: %s", st_)
     finally:
         held.close()
-    for _ in range(40):
-        st_, body_ = fc.get("/cam/status")
-        if isinstance(body_, dict) and not body_.get("clients"):
-            break
-        ctx.sleep(0.25)
-    st_, data_ = fc.get("/cam/snapshot", params={"cam": "lid", "res": "half", "background": "1"}, raw=True)
-    ev["background_after_watching"] = [st_, len(data_ or b"")]
-    ctx.check(st_ == 200 and data_ and data_[:2] == b"\xff\xd8",
-              "a background capture was still refused after the viewer stopped: %s", st_)
 
     ctx.sleep(2)
     st, body = fc.get("/cam/status")
