@@ -63,6 +63,7 @@ rule).
 
 Usage: manual_home_test.py [path/to/grblHAL_glowforge]
 """
+import json
 import os
 import re
 import shutil
@@ -328,6 +329,30 @@ def held_at_edge(s, line, axis, edge, what):
         fail("[%s] %s got %r and the head stands at %.3f, not at the edge %.3f" % (what, line, r, at, edge))
 
 
+def travel(s, want, tag):
+    """The travel limits the controller publishes in grbl.state, polled until
+    they are `want` (the file follows a change within the protocol loop's
+    pace, well inside its 5 s heartbeat): x and y are None while that axis
+    is not homed, else its low and high edge; z is not judged here."""
+    got = None
+    deadline = time.monotonic() + 2.5
+    while time.monotonic() < deadline:
+        s.port.state()
+        try:
+            with open(os.path.join(s.workdir, "grbl.state")) as f:
+                got = json.load(f).get("travel")
+        except (OSError, ValueError):
+            got = None
+        if got and all(got[a] is None if w is None else got[a] is not None and
+                       max(abs(got[a][i] - w[i]) for i in (0, 1)) < 0.01 for a, w in want.items()):
+            z = got.get("z")
+            if not (isinstance(z, list) and len(z) == 2 and z[0] < z[1]):
+                fail("[%s] the published Z limits are no low and high edge: %r" % (tag, got))
+            return
+        time.sleep(0.1)
+    fail("[%s] the published travel limits are %r, not %r" % (tag, got, want))
+
+
 def test_manual_home(s):
     s.sender.send("G91")
     s.sender.send("G0 X20 Y10")                 # away from wherever X0 Y0 was
@@ -337,6 +362,7 @@ def test_manual_home(s):
         fail("[manual-home] the head did not move before the home: %r" % before)
     if before["homed"] & 3:
         fail("[manual-home] X or Y homed before any home: %r" % before)
+    travel(s, {"x": None, "y": None}, "manual-home")    # no limit holds an axis that is not homed
     if s.sender.send("$J=G91 X-100 F3000") != "ok":     # unhomed: no X soft limit yet
         fail("[manual-home] an unhomed jog past X0 was refused")
     s.sender.wait_state("Idle")
@@ -406,6 +432,7 @@ def test_release_locks(s):
         fail("[release] not released, locked and unreferenced: %r" % st)
     if not st["homed"] & 4:
         fail("[release] Z lost its reference: %r" % st)
+    travel(s, {"x": None, "y": None}, "release")        # the limits go with the reference
     if not s.sender.saw(RELEASED):
         fail("[release] the sender was not told")
 
@@ -738,6 +765,19 @@ def test_offsets_belong_to_their_provider(s):
     st = s.port.state()
     if abs(st["mpos"][0] + 4.5) > 0.01 or abs(st["mpos"][1] - 3.25) > 0.01:
         fail("[own-offsets] a camera home declared %r, not its own (-4.5, 3.25)" % st["mpos"][:2])
+    # The limits published are the ones the two held jogs below stop at.
+    travel(s, {"x": [-4.5, 495.0], "y": [0.0, 279.0]}, "own-offsets")
+    # They follow a change the machine's state does not show: the bed check's
+    # open envelope, in Idle throughout (the port waits for a quiet sender).
+    time.sleep(0.6)
+    r = s.port.request("envelope open")
+    if r != "ok":
+        fail("[own-offsets] envelope open got %r" % r)
+    travel(s, {"x": [-4.5, 525.0], "y": [0.0, 309.0]}, "own-offsets")
+    r = s.port.request("envelope apply")
+    if r != "ok":
+        fail("[own-offsets] envelope apply got %r" % r)
+    travel(s, {"x": [-4.5, 495.0], "y": [0.0, 279.0]}, "own-offsets")
     if s.sender.send("$J=G91 X2 F3000") != "ok":
         fail("[own-offsets] a jog from a camera home behind the origin was refused")
     s.sender.wait_state("Idle")
