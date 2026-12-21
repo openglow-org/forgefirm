@@ -57,7 +57,9 @@ EDGE_KEY = "lens_hall_edge_z_mm"
 FOCUS_KEYS = ["thickness_mm", "z_passes", "ladder_z", "window", "emission", "pick", "picked_lines",
               "pick_half_steps", "edge_z_mm", "steps_per_mm", "max_height_mm", "focus_range_mm", "summary"]
 # pic/hv_current above this: the discharge is present (the daemon's own
-# rule for a lit burn, jobstream.h JOBSTREAM_HV_ON).
+# threshold, jobstream.h JOBSTREAM_HV_ON). The burn itself requires LASER_ON
+# alone; the bench reference's supply reads its current, so this test asks
+# for both.
 HV_ON = 30
 
 

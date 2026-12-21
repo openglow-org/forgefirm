@@ -67,7 +67,8 @@ SETUP = [("gantry-stops", "confirm", ["Yes", "No"]),
 PRESS = ("press", "wait", [])
 SCRIPT = {
     "laser.focus": (SETUP + [("focus-arm", "continue", ["Continue"]), PRESS,
-                             ("focus-pick", "multichoice", [str(i) for i in range(1, 13)])],
+                             ("focus-pick", "multichoice",
+                              [str(i) for i in range(1, 13)] + ["None"])],
                     {"z_passes": [100, 101], "emission": EMISSION, "pick": 11, "picked_lines": [11, 11],
                      "pick_half_steps": -8, "edge_z_mm": 6.96, "steps_per_mm": SPM, "max_height_mm": 13.81,
                      "focus_range_mm": {"min": 2.17, "max": 13.81}, "summary": "Line 11."}),
