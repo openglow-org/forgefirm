@@ -115,6 +115,35 @@ _SENSOR_GEOMETRY = {
 }
 
 
+MEASURE_ATTR = "head/measure_laser"
+
+
+def _measured_snapshot(fc, params):
+    """A head snapshot that asks for the measuring laser (measure=1): its
+    answer, whether the laser read lit while the request was in flight, and
+    the laser's reading once it was answered."""
+    lit = []
+    done = threading.Event()
+
+    def watch():
+        while not done.is_set():
+            if (hw.sysfs_int(MEASURE_ATTR, 0) or 0) > 0:
+                lit.append(time.monotonic())
+            time.sleep(0.01)
+
+    th = threading.Thread(target=watch, daemon=True, name="forgetest-measure")
+    th.start()
+    try:
+        st, data = fc.get("/cam/snapshot", params=dict(params, cam="head", measure="1"), raw=True)
+    finally:
+        done.set()
+        th.join(2)
+        after = hw.sysfs_int(MEASURE_ATTR, -1)
+        if after != 0:
+            hw.sysfs_write(MEASURE_ATTR, "0")       # hand the head back dark whatever the build did
+    return st, data, bool(lit), after
+
+
 def _jpeg_size(data):
     """(width, height) from a JPEG's first SOFn marker, or None."""
     i = 2
@@ -139,7 +168,7 @@ def _jpeg_size(data):
 
 
 @test("camera.snapshot", title="Lid camera snapshot and stream", subsystem="camera",
-      kind="auto", est_min=2,
+      kind="auto", mode="grbl", est_min=2,
       covers=_CAM_COVERS,
       steps=["Setup: lid closed."],
       description="/cam/snapshot returns a JPEG of a plausible size (a black frame compresses "
@@ -149,7 +178,11 @@ def _jpeg_size(data):
                   "stops. A viewer refuses no capture: while the lid stream is open, a capture "
                   "of the head camera marked background=1 is served, the stream then runs on, on "
                   "the lid camera, and the operator's own unmarked capture is served too. A "
-                  "background value that is neither 0 nor 1 is refused.")
+                  "background value that is neither 0 nor 1 is refused. A head snapshot that "
+                  "asks for the measuring laser (measure=1) is served with the laser read lit "
+                  "while the frame is taken and out after it, with the engine on the head "
+                  "camera and with the frame borrowed from the lid stream; the lid camera "
+                  "has no measuring laser.")
 def snapshot(ctx):
     fc = ctx.forgectrl
     ev = ctx.evidence
@@ -203,6 +236,22 @@ def snapshot(ctx):
     ctx.log("stream: %s, first %d bytes", ctype, len(chunk))
     ctx.check("multipart" in ctype and b"\xff\xd8" in chunk, "stream is not an MJPEG multipart")
 
+    # The measuring laser, for a head snapshot that asks for it: lit while
+    # the frame is taken and out once it is answered. Here the engine runs
+    # on the head camera for the snapshot; under the held stream below the
+    # head borrows the path.
+    st_, data_, lit, after = _measured_snapshot(fc, {"res": "half"})
+    ev["measure_snapshot"] = [st_, len(data_ or b""), lit, after]
+    ctx.log("head snapshot under the measuring laser -> %s (%d bytes), lit in flight %s, %s after",
+            st_, len(data_ or b""), lit, after)
+    ctx.check(st_ == 200 and data_ and data_[:2] == b"\xff\xd8",
+              "a head snapshot under the measuring laser was not served: %s %s", st_, (data_ or b"")[:120])
+    ctx.check(lit, "the measuring laser never read lit while its snapshot was taken")
+    ctx.check(after == 0, "the measuring laser reads %s after its snapshot", after)
+    bad = fc.get("/cam/snapshot", params={"cam": "lid", "measure": "1"})
+    ev["measure_lid"] = bad
+    ctx.check(bad[0] == 400, "a lid snapshot that asks for the measuring laser -> %s", bad)
+
     # A viewer refuses no capture, a program's (background=1) included. One
     # of the head camera borrows the path from the lid stream: the stream
     # pauses for the frame and then runs on. The stream above is closed by
@@ -224,12 +273,14 @@ def snapshot(ctx):
             ctx.sleep(0.25)
         ev["clients_while_watching"] = (watching or {}).get("clients")
         ctx.check(watching, "no viewer was counted while the stream was held: %s", body_)
-        st_, data_ = fc.get("/cam/snapshot", params={"cam": "head", "res": "half", "background": "1"}, raw=True)
-        ev["background_while_watched"] = [st_, len(data_ or b"")]
-        ctx.log("background capture of the head camera while a viewer watches the lid -> %s (%d bytes)",
-                st_, len(data_ or b""))
+        st_, data_, lit, after = _measured_snapshot(fc, {"res": "half", "background": "1"})
+        ev["background_while_watched"] = [st_, len(data_ or b""), lit, after]
+        ctx.log("background capture of the head camera, under the measuring laser, while a viewer watches "
+                "the lid -> %s (%d bytes), lit in flight %s, %s after", st_, len(data_ or b""), lit, after)
         ctx.check(st_ == 200 and data_ and data_[:2] == b"\xff\xd8",
                   "a background capture was not served while a viewer watched: %s %s", st_, (data_ or b"")[:120])
+        ctx.check(lit, "the measuring laser never read lit while the borrowed frame was taken")
+        ctx.check(after == 0, "the measuring laser reads %s after the borrowed frame", after)
         _, first = fc.get("/cam/status")
         then = None
         for _ in range(40):
