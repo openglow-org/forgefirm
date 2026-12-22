@@ -26,9 +26,12 @@ contributor is welcome to read it too: it is the same set of rules.
 ### Acceptance coverage
 
 - Evaluate every change against the acceptance catalog in
-  `forgetest/forgetest/suite/`. Does an existing test exercise the changed
-  behavior? Does its `covers` map name the files you touched? If not, add or
-  widen one in the same change. The coverage lint is the floor: run
+  `forgetest/forgetest/suite/`. If a test exercises the changed behavior on
+  the hardware, its `covers` map names the files you touched: widen it in
+  the same change. Add a catalog test only for behavior that needs the
+  machine or an operator. A host test proves everything else, and a path
+  that only a host test proves gets a `HOST_TESTED` row in
+  `forgetest/forgetest/manifest.py`. The coverage lint is the floor: run
   `python3 scripts/manifest-from-tree.py --out tree-manifest.json`, then
   `python3 -m forgetest.coverage --manifest ../tree-manifest.json --enforce`
   from `forgetest/`, as `forgetest-ci` does. Without `--manifest` it reads
@@ -89,20 +92,21 @@ contributor is welcome to read it too: it is the same set of rules.
 - Every build makes both images: `forgefirm-image` (the release image) and
   `forgefirm-image-dev` (the bench image, with `forgetest` on port 8090). The
   dev image needs an explicit `--target`. Report both artifact names.
-- After a kernel-module pin bump, rebuild the kernel and the module in the
-  same run: `bitbake -c cleansstate linux-fslc kernel-module-glowforge`, then
-  the images. The kernel version suffix is not reproducible across
-  re-checkouts, and a rootfs whose kernel and module disagree fails.
+- After a kernel-module pin bump, build the images as usual and do not clean
+  the kernel: a fresh checkout can change its version suffix, and a rootfs
+  whose kernel and module disagree fails. If a build fails that way, ask
+  before you run `bitbake -c cleansstate linux-fslc kernel-module-glowforge`,
+  then rebuild both in the same run.
 - Read the layer HEAD lines at the top of a build log before you trust a build
   that moves a pin.
 
 ### The record of the work
 
-This repository carries no status document and no dated log. Both were
-retired: every fact about the machine and the firmware is on the
-documentation site, and **the record of a piece of work is the commit message
-that carries it**: what was done, how it was proven, and what it replaced, in
-the same place as the change itself.
+This repository carries no status document and no dated log. Every fact
+about the machine and the firmware is on the documentation site, and **the
+record of a piece of work is the commit message that carries it**: what the
+code does now, why, and how it was proven, in the same place as the change
+itself.
 
 A measurement session or a bench drill is written up in the commit that
 lands its result. Nothing accumulates in a file.
@@ -127,9 +131,11 @@ These rules apply whenever an agent works with the operator at a machine.
   only. After a displaced or aborted drill: soft reset, confirm that the RX
   buffer reads full, `M5`, confirm that `armed` is false, before anyone
   touches the button.
-- **The operator touches the machine.** The operator runs the install, the
-  service restart, and the reflash on the machine. Never modify the software
-  of a running machine unless the operator asks for that exact step.
+- **Who changes the machine.** In a bench drill or a release campaign that the
+  operator has started, the agent hot-deploys the component under test and
+  restarts its service. The operator runs the install and the reflash, and
+  does what needs hands: material, the lid, the button. At any other time, ask
+  before you change the software of a running machine.
 - **Bench hygiene.** Stage test files in `/tmp`. A file that must survive a
   reboot goes in `/data/bench-scratch/`, and that directory is deleted whole
   at the end of the session. Nothing goes loose in `/data`. Remove everything
@@ -184,8 +190,7 @@ base directory is not.
 | `python3-gfhardware` | The `gfhardware` hardware library and the cloud-mode applications in `forgefirm-app/`. | `master` | MIT, with one LGPL-2.1-or-later component |
 | `Glowforge-Utilities` | `gfutilities` on PyPI: the factory protocol and service layer that cloud mode uses. | `master` | MIT |
 | `forgeext` | The extension host: verifies, installs and runs extension packages in the image's sandbox and brokers their API calls; the author's tool `tools/ffx`, the kit, and the shared workflow the package repositories run. | `main` | MIT |
-| `forgefirm-extension-alignment`, `forgefirm-extension-automation` | OpenGlow's own extension packages, each in its own repository, built, signed and published through `forgeext`'s shared workflow. Not part of the image. | `main` | MIT |
-| `forgefirm-extensions-catalog` | OpenGlow's catalog of extension packages: a record for each listed version, the author keys, the withdrawals; its workflow signs and publishes the index. Not part of the image. | `main` | MIT |
+| `forgefirm-extensions-catalog` | OpenGlow's catalog of extension packages: a record for each listed version, the author keys, the withdrawals; its workflow signs and publishes the index. Each extension it lists is a standalone repository. Not part of the image. | `main` | MIT |
 | `forgefirm-docs` | The documentation site. | `main` | CC BY-SA 4.0 |
 | `openglow-serial-adapter` | The USB-C serial-console adapter for the control board. | `main` | CC BY-NC-SA 4.0 |
 
@@ -224,7 +229,8 @@ A feature or fix is not complete until it is proven. The order of preference:
    of each repository.
 2. A bench drill on the bench reference, recorded in the commit message that
    carries the change.
-3. Documented reasoning.
+
+Review or reasoning alone is not proof.
 
 Also:
 
@@ -232,8 +238,8 @@ Also:
   uses `-Werror`, a warning is a failure.
 - A component that ships in the image is also evaluated against the release
   acceptance catalog in the `forgefirm` repository (Test page, "Coverage
-  currency"). A behavior change with no catalog consequence gets a sentence
-  of justification in the commit message.
+  currency"). A behavior change with no catalog consequence names its host
+  test in the commit message.
 - For a component that ships in the image, the proof build is the Yocto
   cross-build that the Build page of the site defines, never a native host
   build.
@@ -253,8 +259,10 @@ Also:
   with `git reset --mixed <base>`, which keeps the working tree.
 - "Commit" and "commit and build" include the push of every touched
   repository, in dependency order. Never hold a push back to protect earlier
-  unpushed commits on the same branch. The only exception is an explicit "do
-  not push" for that session.
+  unpushed commits on the same branch. The exceptions are an explicit "do not
+  push" for that session, a release campaign under way (its pushes wait for
+  the end), and a `forgefirm-docs` commit that describes unreleased firmware:
+  it stays local until that release, and the hand-off says so.
 - Never push, force-push, tag, cut a release, refresh a lockfile, bump a
   submodule pointer, or bump a pin unless asked.
 
@@ -278,8 +286,8 @@ repository names its own in the section above.
   to a commit message or a pull request. In a fresh clone, set the local
   `user.name` and `user.email` before the first commit.
 - A commit message says what changed and why, in the present tense, in
-  Simplified Technical English. The "why" of a change to fork code lives here
-  and nowhere else.
+  plain words. The "why" of a change to fork code lives here
+  and in the fork's `FORK-CHANGES.md`, never in the source.
 - Keep line endings LF in every file that Linux tooling consumes: patches,
   shell scripts, recipes, device trees. Check the bytes after an edit from a
   Windows tool. A CRLF patch breaks `do_patch`.
@@ -299,15 +307,11 @@ docstrings, log and console text, commit messages, issue text, and replies.
 - **American English.** analyze, behavior, color, center, gray, catalog,
   license, judgment, program, artifact, percent, toward, among, while,
   learned. The style lint in `forgefirm-docs` rejects the British forms.
-- **ASD-STE100 Simplified Technical English.** Short sentences: 20 words in
-  a procedure, 25 in a description. One topic per sentence, one instruction
-  per sentence. Active voice, imperative in procedures, simple present in
-  descriptions. "Must" for necessity, "can" for possibility. No "should",
-  "would", "could", "may". Prefer: do, make sure, use, start, show, occur,
-  before, after, because, for example, that is. No "etc.", no "and/or".
-  Noun clusters of three words at most. Warnings and cautions come before the
-  step they protect. Warm and direct is good. A joke that shades a fact is
-  not.
+- **Plain words.** Write the way you would explain it to someone standing at
+  the machine, in ordinary word order: who does what, then why. Short
+  sentences, one idea each, and each thing said once. A procedure is numbered
+  steps in the imperative. Warnings and cautions come before the step they
+  protect. Warm and direct is good. A joke that shades a fact is not.
 - **No em dashes.** Never, anywhere. Use a colon, a period, or a comma.
 - **Present tense, present state.** Text describes the code and the machine
   as they are. No history narrative, no "the old version did", no "evolved
@@ -371,13 +375,12 @@ docstrings, log and console text, commit messages, issue text, and replies.
 - **A moved document is deleted.** No stub and no redirect stays at the old
   path.
 - **Every diagram is Mermaid.** No ASCII art and no image of a diagram.
-- There is no roadmap page. Open items are tracked as GitHub issues once the
-  repositories accept them.
+- There is no roadmap page. Open items are tracked as GitHub issues.
 - Do not add plan files, audit files, working notes, or status files to any
   repository. The project has **no status document and no dated log**: the
-  site describes the present, and the record of what was done, how it was
-  proven, and what it replaced goes in the commit message that carries the
-  change.
+  site describes the present, and the record of a change goes in the commit
+  message that carries it: what the code does now, why, and how it was
+  proven.
 
 ### Analysis and reporting
 
@@ -394,9 +397,7 @@ docstrings, log and console text, commit messages, issue text, and replies.
 
 - Read the README of this repository, this file, and the Developers section
   of the site before you change code.
-- Orient in the code before you edit. If a local knowledge graph
-  (`graphify-out/`) exists in the working tree or its parent, query it first.
-  It is a local artifact and is never committed.
+- Orient in the code before you edit.
 - Keep a change minimal and scoped to the request. No drive-by reformatting,
   no unrelated cleanups, no renames for taste. Match the style of the
   surrounding code.
@@ -405,7 +406,8 @@ docstrings, log and console text, commit messages, issue text, and replies.
 - Extend an existing test or tool instead of adding a parallel one.
 - Never create a file in the repository that the request does not need.
 - Ask before anything destructive or outward-facing: a push, a force-push, a
-  tag, a release, a history rewrite, or any change to a machine.
+  tag, a release, a history rewrite, or a change to a machine outside a drill
+  or campaign under way.
 - When a fact is unknown, say so and say how to find out. Never fill a gap
   with a plausible number.
 - Use the exact names of the project: kas, bitbake, pin, SRCREV, campaign,
@@ -415,11 +417,11 @@ docstrings, log and console text, commit messages, issue text, and replies.
 
 1. The host tests of this repository pass, with `-Werror` where the build
    uses it.
-2. The change is proven at the highest level available: CI test, bench drill,
-   or documented reasoning.
+2. The change is proven by a host test in CI, or by a bench drill where only
+   the machine can show it.
 3. For a component that ships in the image: the acceptance catalog covers the
-   changed behavior, or the commit message says why it has no catalog
-   consequence.
+   changed behavior, or the commit message names the host test that proves
+   it.
 4. New files carry the 514 LLC d/b/a OpenGlow copyright, the `Written by`
    line, and an SPDX line. Line endings are LF.
 5. No em dashes, no British spellings, no workstation paths, no bench
